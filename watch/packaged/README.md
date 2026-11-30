@@ -40,6 +40,10 @@ The limits below are against mistakes, in this code and in what it reads before 
 | `AF_UNIX`, no network | the system bus |
 | `@system-service` without `@privileged` and `@resources` | it receives bytes, writes files and reads archives |
 
+The last row needs a systemd with seccomp (`systemctl --version` shows `+SECCOMP`); without it `SystemCallFilter`
+and the other settings made of seccomp filters (`RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `RestrictNamespaces`
+and the like) have no effect. The capabilities, the read-only file system, the hidden `/home` and the missing network do not depend on it.
+
 It has no name on the bus and no methods for anybody but BlueZ, so a program of the user cannot ask it for anything.
 
 `watch-package-job` is not limited: scripts of packages enable units, add users, load modules. Nothing of it
