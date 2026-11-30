@@ -1,0 +1,10 @@
+# Started by watch-packaged, one job at a time. Not restricted: the scripts of packages run in it.
+[Unit]
+Description=Install or remove a package for the phone
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/watch-package-job
+TimeoutStartSec=30min
+Nice=5

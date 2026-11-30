@@ -1,0 +1,34 @@
+# Started by watch-packaged: writes the picture it received in the home of the user
+[Unit]
+Description=Save a wallpaper from the phone
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=ceres
+EnvironmentFile=/run/watch-packaged/wallpaper
+StandardInput=file:/var/lib/watch-packaged/data
+ExecStart=/usr/libexec/watch-wallpaper
+TimeoutStartSec=15
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/ceres
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Some calls of 32-bit ARM have names of their own that the sets lack
+SystemCallErrorNumber=EPERM
+MemoryMax=32M
+TasksMax=2

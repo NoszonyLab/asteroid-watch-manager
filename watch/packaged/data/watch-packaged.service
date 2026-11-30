@@ -1,0 +1,47 @@
+[Unit]
+Description=Files and packages from the phone
+After=dbus.service
+Requires=dbus.socket
+
+[Service]
+Type=notify
+ExecStart=/usr/libexec/watch-packaged
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# The only places it writes: the file being received and the job; what watch-wallpaper is told
+StateDirectory=watch-packaged
+StateDirectoryMode=0700
+RuntimeDirectory=watch-packaged
+RuntimeDirectoryMode=0700
+# root without its powers: it may start units and read what opkg has installed, see README.md
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Some calls of 32-bit ARM have names of their own that the sets lack
+SystemCallErrorNumber=EPERM
+MemoryMax=48M
+TasksMax=4
+LimitNOFILE=256
+
+[Install]
+WantedBy=multi-user.target
