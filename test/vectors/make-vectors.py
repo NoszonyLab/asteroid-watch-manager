@@ -152,7 +152,7 @@ BODIES_OK = [("long head", "a161611b0000000000000001", {"a": 1}), ("long text he
 
 
 def streams():
-    body = cbor({"key": "display.brightness", "value": 60})
+    body = cbor({"key": "wallpaper.current", "value": "user/a-name-that-takes-some-more-chunks.jpg"})
     whole = message(0x03, 9, body)
     cut = chunks(whole, 23)
     ok = [{"type": 3, "id": 9, "body": body.hex()}]

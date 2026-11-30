@@ -43,6 +43,7 @@ A message is cut into chunks, one chunk per write or notification:
 - An unfinished message is also dropped on disconnect, on `StartNotify` and `StopNotify`, and 10 s after its last chunk.
 
 Body limits: 4096 bytes to the watch, 60000 bytes to the phone. A longer one is dropped from its first chunk on.
+The chunks of a response are not mixed with those of another, so a preview delays other responses until it is out.
 
 ### CBOR
 
@@ -64,8 +65,9 @@ Unknown keys are ignored.
 - The phone picks ids 1-65535 and does not use one again while its request is open. A message of id 0 is dropped by the watch,
   a reply with an unknown id by the phone.
 - Every request gets exactly one reply or ERROR, in any order. At most 4 requests are open per service; the fifth gets `busy`.
-- Timeout on the phone: 10 s from the last chunk of the request, 20 s for END. After it the phone may ask again: SET, BEGIN, STATUS, ABORT and
+- Timeout on the phone: 10 s from the last chunk of the request, 20 s for END. After it the phone may ask again: SET (not of an action), BEGIN, STATUS, END, ABORT and
   RESULT_ACK can be repeated, INSTALL and REMOVE are answered `busy` with the running job.
+  An action is not sent again by itself.
 
 ### ERROR `0xFF`
 
@@ -77,7 +79,7 @@ Unknown keys are ignored.
 | `unknown_type` | no such request | |
 | `hello` | HELLO has to come first | |
 | `version` | no common version | `v` |
-| `busy` | too many requests; a transfer or a job is running | `job` |
+| `busy` | too many requests; a transfer or a job is running | `job` (as in PROGRESS, when a job is what runs) |
 | `unknown_key` | not in the schema | `key` |
 | `bad_value` | type, range or step | `key` |
 | `read_only` | the field cannot be set | `key` |
@@ -94,6 +96,7 @@ Unknown keys are ignored.
 | `missing_dependency` | | `names` (array of text) |
 | `has_dependants` | | `names` (array of text) |
 | `not_removable` | | |
+| `already_installed` | this version is installed | `version` |
 | `opkg` | opkg failed | `exit` (int), `log` (text, last 1024 bytes) |
 | `interrupted` | the watch restarted during the job | |
 | `io` | reading or writing on the watch | |
@@ -109,6 +112,7 @@ A phone treats a code it does not know as `failed`.
 
 `{"v": 1, "max_package": int, "max_wallpaper": int, "free": int, "arch": [text], "screen": [width, height], "job": job?, "result": result?}`
 
+- `screen` is `[0, 0]` when it is not known.
 - `v` in the reply is the version of the session, the lower of the two.
 - HELLO starts the session, replaces an earlier one and cancels its open requests; a transfer and a job go on. Before it everything else gets `hello`. Events come only in a session.
 - The session ends on disconnect and when notifications are switched off.
@@ -129,7 +133,7 @@ A phone treats a code it does not know as `failed`.
 | `value` | by type | now; `null`: not known |
 | `def` | by type | default, where there is one |
 | `ro` | bool | `true`: only shown |
-| `avail` | bool | `false`: cannot be set now, `value` is `null` |
+| `avail` | bool | `false`: for the moment it cannot be set (it can come back without a new SCHEMA), `value` is `null` |
 | `if` | text | key of a bool; the field has an effect only when it is `true` |
 | `confirm` | bool | `true`: the phone asks before it sends it |
 
@@ -168,7 +172,7 @@ The reply comes when what is behind it has taken the value. An action that ends 
 | `zones` | `id` (`Europe/Warsaw`), `label` |
 | `networks` | `id`, `label`, `state` (`connected`, `saved`, `available`), `strength` (0-100), `secure` (bool), `autoconnect` (bool) |
 
-Ids are opaque and at most 128 bytes. Asking for `networks` from the start also starts a scan; the end of it comes as CHANGED.
+Ids of `wallpapers` are `system/<file>` and `user/<file>`. To the phone ids are opaque; they are at most 128 bytes. Asking for `networks` from the start also starts a scan; the end of it comes as CHANGED.
 
 ### PREVIEW `0x05` → `0x85`
 
@@ -199,7 +203,7 @@ The phone asks for one preview at a time.
 
 `<toggle>`: `lockButton`, `settingsButton`, `brightnessToggle`, `bluetoothToggle`, `hapticsToggle`, `wifiToggle`, `soundToggle`, `cinemaToggle`, `aodToggle`,
 `powerOffToggle`, `rebootToggle`, `musicButton`, `flashlightButton`; the same are the options of both orders.
-A page or a field the watch cannot have is left out. Other keys than in SCHEMA do not exist: the phone never gives a path, a `dconf` key or a command.
+A page or a field the watch does not have, or that has nothing behind it now, is left out. Other keys than in SCHEMA do not exist: the phone never gives a path, a `dconf` key or a command.
 
 ## Files
 
@@ -212,7 +216,9 @@ One transfer at a time.
 
 - `name` (at most 128 bytes) is for people only; the watch builds no path from it.
 - `size` is 1 to the limit of the kind. The watch checks it and the free space first.
+- A transfer number ends with the daemon: STATUS gives `not_found`, after the new HELLO, and BEGIN goes on.
 - The same `kind`, `size` and `sha256` as an unfinished file continue it at `offset`, also after a restart of the daemon. If the whole file is already there, `offset` is `size` and END follows.
+  That also holds for a package after END and for a wallpaper that is saved already; END then answers as before and saves nothing twice.
 - Another unfinished file is deleted, unless a transfer of it runs (data in the last 10 s): `busy`.
 - `transfer` (u32, not 0) is new in every reply. `window`: the most bytes beyond the last ACK. `ack`: the distance of ACKs.
 
@@ -230,7 +236,7 @@ The watch takes only the bytes at the offset it waits for. Data of another trans
 - with `gap: true`, once, when data above `offset` come; again when the gap is still there after 1 s;
 - when data below `offset` come, at most once per second.
 
-The phone sends at most `window` bytes beyond the last ACK. After `gap`, or 2 s without progress with bytes open, it goes on from the last `offset`;
+The phone sends at most `window` bytes beyond the last ACK. After `gap`, or 2 s without progress with bytes open, it goes on from the last `offset` (STATUS before that is allowed);
 after 5 such attempts in a row without progress it gives up the transfer.
 
 ### STATUS `0x11` → `0x91`
@@ -261,7 +267,7 @@ after 5 such attempts in a row without progress it gives up the transfer.
 
 `{"after": text?}` → `{"packages": [{"name": text, "version": text, "title": text, "icon": text?, "size": int, "removable": bool}], "more": bool}`
 
-Packages with a `.desktop` file, sorted by `name`; `after` is the last name the phone has. `title` and `icon` are from the `.desktop` file, `size` is the installed size in bytes. At most 40 per reply.
+Packages with a `.desktop` file, sorted by `name`; `after` is the last name the phone has. `title` and `icon` are from the `.desktop` file, `size` is the installed size in bytes, 0 when not known. At most 40 per reply.
 
 ### INSTALL `0x21` → `0xA1`
 
@@ -308,6 +314,7 @@ A phone and a watch of different minor versions work together: new keys, codes, 
 Anything else raises the major version, the number in HELLO. Changes are agreed with the users of this file and listed here.
 
 - 1.0: first version.
+- 1.0, clarified: END can be repeated, `job` of `busy`, `already_installed`, ids of wallpapers.
 
 ## Test vectors
 
