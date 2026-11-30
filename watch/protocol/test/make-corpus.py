@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Seeds for the fuzzer: make-corpus.py vectors.json directory"""
 import json
 import pathlib

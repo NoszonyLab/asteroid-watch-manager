@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // watch-package-job: does what watch-packaged wrote down, see jobs.h. A unit of its own, because the
 // scripts of packages need everything, and because a package can be watch-packaged itself.
 #include "runner.h"

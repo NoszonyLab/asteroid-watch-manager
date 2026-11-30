@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SHA-256, records, the list of packages, packages, the store
 #include "test.h"
 #include "ipk.h"

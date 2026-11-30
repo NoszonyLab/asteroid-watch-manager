@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* A stream of values: length (u16), time step (u8), bytes. What comes out whole is read, written again and compared. */
 #include "../wm_cbor.h"
 #include "../wm_frame.h"

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """vectors.json as C tables: make-cases.py vectors.json > cases.h"""
 import json
 import sys

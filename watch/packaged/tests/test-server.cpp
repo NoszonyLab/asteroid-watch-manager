@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The protocol with a phone made of wm_frame and wm_cbor, a clock that stands still and units that end when told
 #include "test.h"
 #include "server.h"

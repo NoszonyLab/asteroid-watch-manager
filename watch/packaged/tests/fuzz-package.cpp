@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Packages, lists of packages and records of any content
 #include "ipk.h"
 #include <sys/mman.h>

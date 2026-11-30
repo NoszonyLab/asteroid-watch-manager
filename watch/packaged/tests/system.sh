@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The parts that need opkg, systemd and a bus. Usage: system.sh IMAGE (Debian with what the Makefile says)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

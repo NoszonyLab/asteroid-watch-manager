@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """watch-package-job with the opkg of the watch. Usage: opkg.py DIRECTORY_OF_PROGRAMS; root in a throwaway container."""
 import os, shutil, signal, subprocess, sys, time
 from packages import *

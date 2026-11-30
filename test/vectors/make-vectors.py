@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes vectors.json. Needs only the standard library, and nothing of the code under test."""
 import hashlib
 import json

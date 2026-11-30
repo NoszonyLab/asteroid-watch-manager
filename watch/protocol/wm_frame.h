@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Messages cut into the values of a characteristic, as in docs/protocol.md */
 #ifndef WM_FRAME_H
 #define WM_FRAME_H

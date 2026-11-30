@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // watch-packaged: the GATT service for files and packages of the watch manager,
 // registered in BlueZ for as long as the process runs. docs/protocol.md
 #include "server.h"

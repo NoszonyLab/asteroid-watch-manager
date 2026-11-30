@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The job with an opkg that does what it is told, in a root of its own
 #include "test.h"
 #include "runner.h"

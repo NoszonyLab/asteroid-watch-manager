@@ -2,8 +2,8 @@ SUMMARY = "Files and packages from the phone"
 DESCRIPTION = "GATT service over which a paired phone installs and removes packages \
 and sends wallpapers."
 HOMEPAGE = "https://github.com/NoszonyLab/asteroid-watch-manager"
-LICENSE = "GPL-2.0-or-later"
-LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-or-later;md5=fed54355545ffd980b814dab4a3b312c"
+LICENSE = "GPL-3.0-or-later"
+LIC_FILES_CHKSUM = "file://COPYING;md5=1ebbd3e34237af26da5dc08a4e440464"
 
 SRC_URI = "${WATCH_MANAGER_SRC_URI}"
 SRCREV = "${AUTOREV}"

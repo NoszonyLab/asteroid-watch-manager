@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A phone that sends anything: the first byte of a piece says what it is, the second how long
 #include "server.h"
 #include <cstdlib>

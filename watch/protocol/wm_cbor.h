@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The part of CBOR that docs/protocol.md allows. No allocation; a reader points into the caller's bytes. */
 #ifndef WM_CBOR_H
 #define WM_CBOR_H

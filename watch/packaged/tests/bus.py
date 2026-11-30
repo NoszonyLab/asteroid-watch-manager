@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The whole thing under systemd, with the opkg of the watch and a BlueZ and a phone made here.
 Root in a throwaway container that runs systemd; see system.sh."""
 import hashlib, os, pwd, struct, subprocess, sys, time

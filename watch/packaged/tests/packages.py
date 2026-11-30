@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Packages as opkg-build makes them, and an opkg configured as on the watch. For root in a throwaway container."""
 import io, os, subprocess, tarfile
 

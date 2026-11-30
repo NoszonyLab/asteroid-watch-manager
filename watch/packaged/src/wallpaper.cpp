@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // watch-wallpaper: saves the picture on stdin as $NAME in the user's folder of
 // wallpapers. Runs as the user, started by watch-packaged.
 #include "util.h"

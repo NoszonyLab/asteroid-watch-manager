@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds asteroid-btsyncd with sanitizers and runs the test: check.sh <btsyncd> <mlite> <amber-mpris> <build directory>
 # <btsyncd> is a clone with the patch on it. Needs the container image of test/Containerfile: podman build -t wm-set-dev -f test/Containerfile test
 set -e

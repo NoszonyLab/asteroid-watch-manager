@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What the settings service talks to on the watch, on private buses: BlueZ, MCE, timedate1, locale1, login1, connman,
 usb_moded, the launcher, systemd of the session and PulseAudio. dconf is the real one."""
 import time

@@ -28,11 +28,11 @@ Upstream-Status: Pending
  src/settingstable.h      |  60 +++
  src/settingstime.cpp     | 113 ++++++
  src/settingsvolume.cpp   | 131 +++++++
- src/wm_cbor.c            | 342 +++++++++++++++++
- src/wm_cbor.h            |  71 ++++
- src/wm_frame.c           | 114 ++++++
- src/wm_frame.h           |  83 +++++
- 21 files changed, 3860 insertions(+)
+ src/wm_cbor.c            | 343 +++++++++++++++++
+ src/wm_cbor.h            |  72 ++++
+ src/wm_frame.c           | 115 ++++++
+ src/wm_frame.h           |  84 +++++
+ 21 files changed, 3864 insertions(+)
  create mode 100644 src/settingsbackend.cpp
  create mode 100644 src/settingsbackend.h
  create mode 100644 src/settingsbackends.h
@@ -3431,10 +3431,11 @@ index 0000000..ebf14e8
 +}
 diff --git a/src/wm_cbor.c b/src/wm_cbor.c
 new file mode 100644
-index 0000000..ce1e2d5
+index 0000000..11976cd
 --- /dev/null
 +++ b/src/wm_cbor.c
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,343 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "wm_cbor.h"
 +
 +#include <string.h>
@@ -3779,10 +3780,11 @@ index 0000000..ce1e2d5
 +}
 diff --git a/src/wm_cbor.h b/src/wm_cbor.h
 new file mode 100644
-index 0000000..10741a5
+index 0000000..fe4258f
 --- /dev/null
 +++ b/src/wm_cbor.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
 +/* The part of CBOR that docs/protocol.md allows. No allocation; a reader points into the caller's bytes. */
 +#ifndef WM_CBOR_H
 +#define WM_CBOR_H
@@ -3856,10 +3858,11 @@ index 0000000..10741a5
 +#endif
 diff --git a/src/wm_frame.c b/src/wm_frame.c
 new file mode 100644
-index 0000000..c8d5350
+index 0000000..06b71dd
 --- /dev/null
 +++ b/src/wm_frame.c
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,115 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "wm_frame.h"
 +
 +#include <string.h>
@@ -3976,10 +3979,11 @@ index 0000000..c8d5350
 +}
 diff --git a/src/wm_frame.h b/src/wm_frame.h
 new file mode 100644
-index 0000000..fafa3ab
+index 0000000..ce70490
 --- /dev/null
 +++ b/src/wm_frame.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,84 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
 +/* Messages cut into the values of a characteristic, as in docs/protocol.md */
 +#ifndef WM_FRAME_H
 +#define WM_FRAME_H

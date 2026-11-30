@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A phone against asteroid-btsyncd: run.py <asteroid-btsyncd> <vectors.json> [name of a test …]"""
 import datetime
 import json
