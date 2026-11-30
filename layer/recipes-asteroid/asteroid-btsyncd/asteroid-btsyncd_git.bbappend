@@ -17,3 +17,8 @@ python ssh_texts() {
                 f.write(text.replace('</context>', new + '</context>', 1))
 }
 do_patch[postfuncs] += "ssh_texts"
+
+# The settings for a computer; watch-bridge has the units
+PACKAGES =+ "watch-settings"
+SUMMARY:watch-settings = "Settings of the watch for a computer"
+FILES:watch-settings = "${libexecdir}/watch-settings"

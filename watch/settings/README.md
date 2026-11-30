@@ -4,8 +4,10 @@ A patch for `asteroid-btsyncd` that adds the settings service of [`docs/protocol
 
 - `settingstable.cpp`: the one table SCHEMA is made of and SET is checked against.
 - `settingsbackend.h`, `settingsbackends.h`: a backend knows the values of its keys while a phone is in a session. A key it does not have is left out of SCHEMA.
-- `settingsservice.cpp`: the GATT service and the messages.
-- `wm_cbor.c`, `wm_frame.c`: copies of [`watch/protocol`](../protocol).
+- `settingssession.cpp`: the messages, for one client.
+- `settingsservice.cpp`: the GATT service, for the phone.
+- `settingsstream.cpp`, `watchsettings.cpp`: `watch-settings`, a program for a computer, without the page `ssh`. systemd starts one per connection, see [`watch/bridge`](../bridge).
+- `wm_cbor.c`, `wm_frame.c`, `wm_stream.c`: copies of [`watch/protocol`](../protocol).
 
 | Backend | What it talks to |
 |---|---|
@@ -22,7 +24,7 @@ A patch for `asteroid-btsyncd` that adds the settings service of [`docs/protocol
 
 ## Test
 
-A phone made of Python writes to the characteristics of the real daemon, with stubs of the services behind it and a real dconf.
+A phone made of Python writes to the characteristics of the real daemon, and a computer to the sockets of `watch-settings`, with stubs of the services behind them and a real dconf.
 
     git clone https://github.com/AsteroidOS/asteroid-btsyncd && git -C asteroid-btsyncd am ../0001-Add-a-settings-service.patch
     podman build -t wm-set-dev -f test/Containerfile test

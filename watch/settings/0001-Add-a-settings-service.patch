@@ -9,33 +9,43 @@ and a response characteristic. What it can name is one closed table; what is
 behind it are the services asteroid-settings uses. Outside of a session nothing
 is watched.
 
+watch-settings is the same for a computer, one process per connection of a
+socket.
+
 Upstream-Status: Pending
 ---
  i18n/asteroid-btsyncd.en_GB.ts |  40 ++
  i18n/asteroid-btsyncd.pl.ts    |  40 ++
- src/CMakeLists.txt             |  20 +
+ src/CMakeLists.txt             |  55 ++-
  src/application.cpp            |   2 +
  src/settingsbackend.cpp        | 154 +++++++
  src/settingsbackend.h          | 101 +++++
- src/settingsbackends.h         | 299 +++++++++++++
- src/settingsconnman.cpp        | 300 +++++++++++++
- src/settingsdconf.cpp          | 405 +++++++++++++++++
+ src/settingsbackends.h         | 300 ++++++++++++++
+ src/settingsconnman.cpp        | 300 ++++++++++++++
+ src/settingsdconf.cpp          | 405 +++++++++++++++++++
  src/settingsfiles.cpp          | 151 +++++++
  src/settingslanguage.cpp       |  99 +++++
- src/settingsmce.cpp            | 112 +++++
- src/settingsservice.cpp        | 772 +++++++++++++++++++++++++++++++++
- src/settingsservice.h          | 136 ++++++
- src/settingsssh.cpp            | 255 +++++++++++
- src/settingssystem.cpp         | 217 +++++++++
- src/settingstable.cpp          | 230 ++++++++++
+ src/settingsmce.cpp            | 112 ++++++
+ src/settingsservice.cpp        | 112 ++++++
+ src/settingsservice.h          |  81 ++++
+ src/settingssession.cpp        | 711 +++++++++++++++++++++++++++++++++
+ src/settingssession.h          | 107 +++++
+ src/settingsssh.cpp            | 258 ++++++++++++
+ src/settingsstream.cpp         | 107 +++++
+ src/settingsstream.h           |  51 +++
+ src/settingssystem.cpp         | 217 ++++++++++
+ src/settingstable.cpp          | 230 +++++++++++
  src/settingstable.h            |  60 +++
- src/settingstime.cpp           | 113 +++++
+ src/settingstime.cpp           | 113 ++++++
  src/settingsvolume.cpp         | 131 ++++++
- src/wm_cbor.c                  | 343 +++++++++++++++
- src/wm_cbor.h                  |  72 +++
- src/wm_frame.c                 | 115 +++++
+ src/watchsettings.cpp          |  61 +++
+ src/wm_cbor.c                  | 343 ++++++++++++++++
+ src/wm_cbor.h                  |  72 ++++
+ src/wm_frame.c                 | 115 ++++++
  src/wm_frame.h                 |  84 ++++
- 24 files changed, 4251 insertions(+)
+ src/wm_stream.c                |  69 ++++
+ src/wm_stream.h                |  45 +++
+ 31 files changed, 4725 insertions(+), 1 deletion(-)
  create mode 100644 src/settingsbackend.cpp
  create mode 100644 src/settingsbackend.h
  create mode 100644 src/settingsbackends.h
@@ -46,16 +56,23 @@ Upstream-Status: Pending
  create mode 100644 src/settingsmce.cpp
  create mode 100644 src/settingsservice.cpp
  create mode 100644 src/settingsservice.h
+ create mode 100644 src/settingssession.cpp
+ create mode 100644 src/settingssession.h
  create mode 100644 src/settingsssh.cpp
+ create mode 100644 src/settingsstream.cpp
+ create mode 100644 src/settingsstream.h
  create mode 100644 src/settingssystem.cpp
  create mode 100644 src/settingstable.cpp
  create mode 100644 src/settingstable.h
  create mode 100644 src/settingstime.cpp
  create mode 100644 src/settingsvolume.cpp
+ create mode 100644 src/watchsettings.cpp
  create mode 100644 src/wm_cbor.c
  create mode 100644 src/wm_cbor.h
  create mode 100644 src/wm_frame.c
  create mode 100644 src/wm_frame.h
+ create mode 100644 src/wm_stream.c
+ create mode 100644 src/wm_stream.h
 
 diff --git a/i18n/asteroid-btsyncd.en_GB.ts b/i18n/asteroid-btsyncd.en_GB.ts
 index 498d688..0505bcf 100644
@@ -158,13 +175,25 @@ index c4e7e43..269a22a 100644
  </context>
  </TS>
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 662aa0a..435fa18 100644
+index 662aa0a..b5f0651 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -18,6 +18,20 @@ set(
+@@ -18,6 +18,7 @@ set(
  	ancs.cpp
  	ancs_notification.cpp
  	cts.cpp
++	settingsservice.cpp
+ )
+ set(
+ 	HEADERS
+@@ -40,9 +41,48 @@ set(
+ 	ancs.h
+ 	ancs_notification.h
+ 	cts.h
++	settingsservice.h
++)
++set(
++	SETTINGS_SRC
 +	settingsbackend.cpp
 +	settingsfiles.cpp
 +	settingsdconf.cpp
@@ -176,25 +205,57 @@ index 662aa0a..435fa18 100644
 +	settingssystem.cpp
 +	settingsssh.cpp
 +	settingstable.cpp
-+	settingsservice.cpp
++	settingssession.cpp
 +	wm_cbor.c
 +	wm_frame.c
- )
- set(
- 	HEADERS
-@@ -40,6 +54,12 @@ set(
- 	ancs.h
- 	ancs_notification.h
- 	cts.h
++)
++set(
++	SETTINGS_HEADERS
 +	settingsbackend.h
 +	settingsbackends.h
 +	settingstable.h
-+	settingsservice.h
++	settingssession.h
 +	wm_cbor.h
 +	wm_frame.h
  )
  
- add_executable(asteroid-btsyncd ${SRC} ${HEADERS})
+-add_executable(asteroid-btsyncd ${SRC} ${HEADERS})
++add_executable(asteroid-btsyncd ${SRC} ${HEADERS} ${SETTINGS_SRC} ${SETTINGS_HEADERS})
++
++# The same settings for a computer, on a socket
++add_executable(
++	watch-settings
++	watchsettings.cpp
++	settingsstream.cpp
++	settingsstream.h
++	wm_stream.c
++	wm_stream.h
++	${SETTINGS_SRC}
++	${SETTINGS_HEADERS}
++)
+ 
+ target_link_libraries(
+ 	asteroid-btsyncd
+@@ -53,6 +93,19 @@ target_link_libraries(
+ 		PkgConfig::MLITE
+ )
+ 
++target_link_libraries(
++	watch-settings
++	PRIVATE
++		Qt6::Core
++		Qt6::DBus
++		PkgConfig::MLITE
++)
++
++install(
++	TARGETS watch-settings
++	DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}
++)
++
+ install(
+ 	TARGETS asteroid-btsyncd
+ 	DESTINATION ${CMAKE_INSTALL_BINDIR}
 diff --git a/src/application.cpp b/src/application.cpp
 index e0a45e7..d190d9a 100644
 --- a/src/application.cpp
@@ -484,10 +545,10 @@ index 0000000..8bf51c6
 +#endif // SETTINGSBACKEND_H
 diff --git a/src/settingsbackends.h b/src/settingsbackends.h
 new file mode 100644
-index 0000000..d42a2b9
+index 0000000..16a8f3e
 --- /dev/null
 +++ b/src/settingsbackends.h
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,300 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -773,6 +834,7 @@ index 0000000..d42a2b9
 +    static void notify(const QString &what, QString detail);
 +
 +    QList<SettingsItem> mKeys;
++    QStringList mAccounts;
 +};
 +
 +class AboutBackend : public SettingsBackend
@@ -1886,10 +1948,10 @@ index 0000000..2d80a76
 +}
 diff --git a/src/settingsservice.cpp b/src/settingsservice.cpp
 new file mode 100644
-index 0000000..415bda3
+index 0000000..6710fb1
 --- /dev/null
 +++ b/src/settingsservice.cpp
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,112 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -1914,20 +1976,10 @@ index 0000000..415bda3
 +#include <QDBusObjectPath>
 +#include <QDBusServiceWatcher>
 +#include <QDebug>
-+#include <QFile>
-+
-+#include <memory>
-+#include <utility>
 +
 +#include "common.h"
-+#include "settingsbackends.h"
-+#include "settingstable.h"
 +
-+#define VERSION 1
-+#define OPEN_MAX 4
-+#define ITEMS_MAX 100
 +#define TAKEOVER_MS 30000
-+#define CHANGE_MS 200
 +
 +void SettingsRequestChrc::WriteValue(QByteArray value, QVariantMap options)
 +{
@@ -1952,7 +2004,8 @@ index 0000000..415bda3
 +        qWarning() << "Failed to send a settings notification";
 +}
 +
-+SettingsService::SettingsService(int index, QDBusConnection bus, QObject *parent) : Service(bus, index, WM_SETTINGS_SERVICE, parent)
++SettingsService::SettingsService(int index, QDBusConnection bus, QObject *parent)
++    : Service(bus, index, WM_SETTINGS_SERVICE, parent), mSession(SettingsSession::Phone, [this](const QByteArray &chunk) { mResponse->send(chunk); })
 +{
 +    SettingsRequestChrc *request = new SettingsRequestChrc(bus, 0, this);
 +    mResponse = new SettingsResponseChrc(bus, 1, this);
@@ -1961,35 +2014,10 @@ index 0000000..415bda3
 +    connect(request, &SettingsRequestChrc::written, this, &SettingsService::onWritten);
 +    connect(mResponse, &SettingsResponseChrc::notifying, this, &SettingsService::onNotifying);
 +
-+    mTime = new TimeBackend(this);
-+    mSsh = new SshBackend(this);
-+    mBackends = { new DconfBackend(this), new MceBackend(this), new VolumeBackend(this), mTime, new LanguageBackend(this),
-+                  new BluetoothBackend(this), new ConnmanBackend(this), new UsbBackend(this), mSsh, new PowerBackend(this),
-+                  new AboutBackend(this) };
-+    for (SettingsBackend *backend : std::as_const(mBackends)) {
-+        connect(backend, &SettingsBackend::ready, this, &SettingsService::checkReady);
-+        connect(backend, &SettingsBackend::changed, this, &SettingsService::onChanged);
-+        connect(backend, &SettingsBackend::itemsChanged, this, [this](const QString &list) {
-+            mDirtyLists << list;
-+            if (!mChangeTimer.isActive())
-+                mChangeTimer.start();
-+        });
-+        connect(backend, &SettingsBackend::schemaChanged, this, [this] {
-+            mDirtySchema = true;
-+            if (!mChangeTimer.isActive())
-+                mChangeTimer.start();
-+        });
-+    }
-+    mChangeTimer.setSingleShot(true);
-+    mChangeTimer.setInterval(CHANGE_MS);
-+    connect(&mChangeTimer, &QTimer::timeout, this, &SettingsService::flushChanges);
-+
 +    // Then neither StopNotify nor a disconnect comes
 +    auto *watcher = new QDBusServiceWatcher(BLUEZ_SERVICE_NAME, QDBusConnection::systemBus(), QDBusServiceWatcher::WatchForUnregistration, this);
 +    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, &SettingsService::forget);
 +
-+    mBuffer.resize(WM_HEADER + WM_BODY_TO_WATCH);
-+    wm_rx_init(&mRx, reinterpret_cast<uint8_t *>(mBuffer.data()), size_t(mBuffer.size()));
 +    mClock.start();
 +}
 +
@@ -1998,7 +2026,6 @@ index 0000000..415bda3
 +void SettingsService::onWritten(QByteArray value, QString device, uint mtu, bool *taken)
 +{
 +    const qint64 now = mClock.elapsed();
-+    wm_msg message;
 +
 +    if (!mDevice.isEmpty() && device != mDevice) {
 +        if (now - mLastWrite < TAKEOVER_MS)
@@ -2012,15 +2039,12 @@ index 0000000..415bda3
 +                                             this, SLOT(deviceChanged(QString, QVariantMap, QStringList)));
 +    }
 +    mLastWrite = now;
-+    mMtu = mtu;
-+    if (wm_rx_feed(&mRx, reinterpret_cast<const uint8_t *>(value.constData()), size_t(value.size()), quint64(now), &message) == 1
-+        && message.id != 0)
-+        handle(message);
++    mSession.request(value, mtu);
 +}
 +
 +void SettingsService::onNotifying(bool on)
 +{
-+    wm_rx_reset(&mRx);
++    mSession.dropMessage();
 +    if (!on)
 +        forget();
 +}
@@ -2033,16 +2057,193 @@ index 0000000..415bda3
 +
 +void SettingsService::forget()
 +{
-+    endSession();
-+    wm_rx_reset(&mRx);
++    mSession.end();
 +    if (mDevice.isEmpty())
 +        return;
 +    QDBusConnection::systemBus().disconnect(BLUEZ_SERVICE_NAME, mDevice, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
 +                                            this, SLOT(deviceChanged(QString, QVariantMap, QStringList)));
 +    mDevice.clear();
 +}
+diff --git a/src/settingsservice.h b/src/settingsservice.h
+new file mode 100644
+index 0000000..fa16c10
+--- /dev/null
++++ b/src/settingsservice.h
+@@ -0,0 +1,81 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
 +
-+void SettingsService::startSession()
++#ifndef SETTINGSSERVICE_H
++#define SETTINGSSERVICE_H
++
++#include <QDBusContext>
++#include <QElapsedTimer>
++
++#include "service.h"
++#include "characteristic.h"
++#include "settingssession.h"
++
++class SettingsRequestChrc : public Characteristic, protected QDBusContext
++{
++    Q_OBJECT
++public:
++    SettingsRequestChrc(QDBusConnection bus, int index, Service *service)
++        : Characteristic(bus, index, WM_SETTINGS_REQUEST, {"encrypt-authenticated-write"}, service) {}
++
++public slots:
++    void WriteValue(QByteArray value, QVariantMap options);
++
++signals:
++    void written(QByteArray value, QString device, uint mtu, bool *taken);
++};
++
++class SettingsResponseChrc : public Characteristic
++{
++    Q_OBJECT
++public:
++    SettingsResponseChrc(QDBusConnection bus, int index, Service *service)
++        : Characteristic(bus, index, WM_SETTINGS_RESPONSE, {"encrypt-authenticated-read", "encrypt-authenticated-notify"}, service) {}
++
++    void send(const QByteArray &chunk);
++
++public slots:
++    QByteArray ReadValue(QVariantMap) { return QByteArray(); }
++    void StartNotify() { emit notifying(true); }
++    void StopNotify() { emit notifying(false); }
++
++signals:
++    void notifying(bool on);
++};
++
++/* The settings session over GATT, for one phone at a time */
++class SettingsService : public Service
++{
++    Q_OBJECT
++public:
++    explicit SettingsService(int index, QDBusConnection bus, QObject *parent = 0);
++
++private slots:
++    void onWritten(QByteArray value, QString device, uint mtu, bool *taken);
++    void onNotifying(bool on);
++    void forget();
++    void deviceChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
++
++private:
++    SettingsResponseChrc *mResponse;
++    SettingsSession mSession;
++    QElapsedTimer mClock;
++    qint64 mLastWrite = 0;
++    QString mDevice;
++};
++
++#endif // SETTINGSSERVICE_H
+diff --git a/src/settingssession.cpp b/src/settingssession.cpp
+new file mode 100644
+index 0000000..41fd0d3
+--- /dev/null
++++ b/src/settingssession.cpp
+@@ -0,0 +1,711 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingssession.h"
++
++#include <QFile>
++
++#include <memory>
++#include <utility>
++
++#include "settingsbackends.h"
++#include "settingstable.h"
++
++#define VERSION 1
++#define OPEN_MAX 4
++#define ITEMS_MAX 100
++#define CHANGE_MS 200
++
++SettingsSession::SettingsSession(Kind kind, Sink sink, QObject *parent) : QObject(parent), mSink(std::move(sink))
++{
++    mTime = new TimeBackend(this);
++    if (kind == Phone)
++        mSsh = new SshBackend(this);
++    mBackends = { new DconfBackend(this), new MceBackend(this), new VolumeBackend(this), mTime, new LanguageBackend(this),
++                  new BluetoothBackend(this), new ConnmanBackend(this), new UsbBackend(this), new PowerBackend(this),
++                  new AboutBackend(this) };
++    if (mSsh)
++        mBackends << mSsh;
++    for (SettingsBackend *backend : std::as_const(mBackends)) {
++        connect(backend, &SettingsBackend::ready, this, &SettingsSession::checkReady);
++        connect(backend, &SettingsBackend::changed, this, &SettingsSession::onChanged);
++        connect(backend, &SettingsBackend::itemsChanged, this, [this](const QString &list) {
++            mDirtyLists << list;
++            if (!mChangeTimer.isActive())
++                mChangeTimer.start();
++        });
++        connect(backend, &SettingsBackend::schemaChanged, this, [this] {
++            mDirtySchema = true;
++            if (!mChangeTimer.isActive())
++                mChangeTimer.start();
++        });
++    }
++    mChangeTimer.setSingleShot(true);
++    mChangeTimer.setInterval(CHANGE_MS);
++    connect(&mChangeTimer, &QTimer::timeout, this, &SettingsSession::flushChanges);
++
++    mBuffer.resize(WM_HEADER + WM_BODY_TO_WATCH);
++    wm_rx_init(&mRx, reinterpret_cast<uint8_t *>(mBuffer.data()), size_t(mBuffer.size()));
++    mClock.start();
++}
++
++void SettingsSession::request(const QByteArray &value, uint mtu)
++{
++    wm_msg message;
++
++    mMtu = mtu;
++    if (wm_rx_feed(&mRx, reinterpret_cast<const uint8_t *>(value.constData()), size_t(value.size()), quint64(mClock.elapsed()), &message) == 1
++        && message.id != 0)
++        handle(message);
++}
++
++void SettingsSession::dropMessage()
++{
++    wm_rx_reset(&mRx);
++}
++
++void SettingsSession::end()
++{
++    endSession();
++    dropMessage();
++}
++
++void SettingsSession::startSession()
 +{
 +    endSession();
 +    mSession = true;
@@ -2051,7 +2252,7 @@ index 0000000..415bda3
 +        backend->start();
 +}
 +
-+void SettingsService::endSession()
++void SettingsSession::endSession()
 +{
 +    mSession = false;
 +    mSessionCount++;
@@ -2066,13 +2267,13 @@ index 0000000..415bda3
 +        backend->stop();
 +}
 +
-+void SettingsService::whenReady(std::function<void()> then)
++void SettingsSession::whenReady(std::function<void()> then)
 +{
 +    mWaiting << then;
 +    checkReady();
 +}
 +
-+void SettingsService::checkReady()
++void SettingsSession::checkReady()
 +{
 +    for (SettingsBackend *backend : std::as_const(mBackends))
 +        if (!backend->isReady())
@@ -2082,7 +2283,7 @@ index 0000000..415bda3
 +        then();
 +}
 +
-+void SettingsService::send(quint8 type, quint16 id, const Body &body)
++void SettingsSession::send(quint8 type, quint16 id, const Body &body)
 +{
 +    QByteArray message(WM_HEADER + WM_BODY_TO_PHONE, Qt::Uninitialized);
 +    uint8_t *data = reinterpret_cast<uint8_t *>(message.data());
@@ -2103,10 +2304,10 @@ index 0000000..415bda3
 +    wm_header(data, type, id, quint16(w.len));
 +    wm_tx_init(&tx, data, WM_HEADER + w.len);
 +    while ((n = wm_tx_next(&tx, mMtu, chunk)))
-+        mResponse->send(QByteArray(reinterpret_cast<char *>(chunk), qsizetype(n)));
++        mSink(QByteArray(reinterpret_cast<char *>(chunk), qsizetype(n)));
 +}
 +
-+void SettingsService::reply(quint8 request, quint16 id, const Body &body)
++void SettingsSession::reply(quint8 request, quint16 id, const Body &body)
 +{
 +    if (mOpen > 0)
 +        mOpen--;
@@ -2151,7 +2352,7 @@ index 0000000..415bda3
 +    }
 +}
 +
-+void SettingsService::error(quint16 id, const QString &code, const QString &key, const QString &message, int max)
++void SettingsSession::error(quint16 id, const QString &code, const QString &key, const QString &message, int max)
 +{
 +    if (mOpen > 0)
 +        mOpen--;
@@ -2190,7 +2391,7 @@ index 0000000..415bda3
 +
 +/* Requests */
 +
-+void SettingsService::handle(const wm_msg &message)
++void SettingsSession::handle(const wm_msg &message)
 +{
 +    wm_value body;
 +
@@ -2211,7 +2412,12 @@ index 0000000..415bda3
 +    const quint16 id = message.id;
 +    switch (message.type) {
 +    case WM_SCHEMA:
-+        return whenReady([this, id] { mSsh->refresh([this, id] { schema(id); }); });
++        return whenReady([this, id] {
++            if (mSsh)
++                mSsh->refresh([this, id] { schema(id); });
++            else
++                schema(id);
++        });
 +    // The bytes of the request are gone when the backends are not ready yet
 +    case WM_SET:
 +    case WM_ITEMS:
@@ -2235,7 +2441,7 @@ index 0000000..415bda3
 +    }
 +}
 +
-+void SettingsService::hello(quint16 id, const wm_value &body)
++void SettingsSession::hello(quint16 id, const wm_value &body)
 +{
 +    int64_t version;
 +
@@ -2262,7 +2468,7 @@ index 0000000..415bda3
 +    });
 +}
 +
-+SettingsBackend *SettingsService::backendOf(const QString &key) const
++SettingsBackend *SettingsSession::backendOf(const QString &key) const
 +{
 +    for (SettingsBackend *backend : mBackends)
 +        if (backend->values().contains(key))
@@ -2270,7 +2476,7 @@ index 0000000..415bda3
 +    return nullptr;
 +}
 +
-+QList<SettingsOption> SettingsService::optionsOf(const SettingsField &field, SettingsBackend *backend) const
++QList<SettingsOption> SettingsSession::optionsOf(const SettingsField &field, SettingsBackend *backend) const
 +{
 +    const QList<SettingsOption> options = backend->options(field.key);
 +    return options.isEmpty() ? field.options : options;
@@ -2317,7 +2523,7 @@ index 0000000..415bda3
 +        putTrue(w, "opt");
 +}
 +
-+void SettingsService::putField(struct wm_writer *w, const SettingsField &field, SettingsBackend *backend)
++void SettingsSession::putField(struct wm_writer *w, const SettingsField &field, SettingsBackend *backend)
 +{
 +    const bool isInt = field.type == SettingsField::Int, isOrder = field.type == SettingsField::Order;
 +    const bool hasOptions = field.type == SettingsField::Enum || isOrder;
@@ -2360,7 +2566,7 @@ index 0000000..415bda3
 +    }
 +}
 +
-+void SettingsService::schema(quint16 id)
++void SettingsSession::schema(quint16 id)
 +{
 +    mTime->refreshClock();
 +
@@ -2396,7 +2602,7 @@ index 0000000..415bda3
 +    });
 +}
 +
-+bool SettingsService::allItems(const QString &list, QList<SettingsItem> *items) const
++bool SettingsSession::allItems(const QString &list, QList<SettingsItem> *items) const
 +{
 +    for (SettingsBackend *backend : mBackends)
 +        if (backend->items(list, items))
@@ -2404,7 +2610,7 @@ index 0000000..415bda3
 +    return false;
 +}
 +
-+bool SettingsService::hasItem(const QString &list, const QString &id) const
++bool SettingsSession::hasItem(const QString &list, const QString &id) const
 +{
 +    QList<SettingsItem> items;
 +
@@ -2415,7 +2621,7 @@ index 0000000..415bda3
 +    return false;
 +}
 +
-+QString SettingsService::checkArgument(const SettingsArgument &argument, const wm_value &value, QVariant *out) const
++QString SettingsSession::checkArgument(const SettingsArgument &argument, const wm_value &value, QVariant *out) const
 +{
 +    if (argument.type == "bool" && value.type == WM_BOOL) {
 +        *out = value.b;
@@ -2434,7 +2640,7 @@ index 0000000..415bda3
 +    return QString();
 +}
 +
-+QString SettingsService::check(const SettingsField &field, SettingsBackend *backend, const wm_value &value, QVariant *out) const
++QString SettingsSession::check(const SettingsField &field, SettingsBackend *backend, const wm_value &value, QVariant *out) const
 +{
 +    const auto isOption = [&](const QString &id) {
 +        for (const SettingsOption &option : optionsOf(field, backend))
@@ -2509,7 +2715,7 @@ index 0000000..415bda3
 +    return QString();
 +}
 +
-+void SettingsService::set(quint16 id, const wm_value &body)
++void SettingsSession::set(quint16 id, const wm_value &body)
 +{
 +    wm_value value;
 +    QVariant taken;
@@ -2520,7 +2726,7 @@ index 0000000..415bda3
 +    if (!wm_get(&body, "value", &value))
 +        return error(id, "bad_request", "value");
 +    const SettingsField *field = settingsField(key);
-+    if (!field)
++    if (!field || (!mSsh && key.startsWith("ssh.")))
 +        return error(id, "unknown_key");
 +    if (field->readOnly)
 +        return error(id, "read_only", key);
@@ -2550,7 +2756,7 @@ index 0000000..415bda3
 +    });
 +}
 +
-+void SettingsService::items(quint16 id, const wm_value &body)
++void SettingsSession::items(quint16 id, const wm_value &body)
 +{
 +    QList<SettingsItem> all;
 +    QString list, after;
@@ -2594,7 +2800,7 @@ index 0000000..415bda3
 +            backend->itemsAsked(list);
 +}
 +
-+void SettingsService::preview(quint16 id, const wm_value &body)
++void SettingsSession::preview(quint16 id, const wm_value &body)
 +{
 +    QString list, item;
 +
@@ -2625,7 +2831,7 @@ index 0000000..415bda3
 +
 +/* Changes */
 +
-+void SettingsService::onChanged(const QString &key)
++void SettingsSession::onChanged(const QString &key)
 +{
 +    // These would come every minute
 +    if (key == "time.now" || key == "date.now")
@@ -2635,7 +2841,7 @@ index 0000000..415bda3
 +        mChangeTimer.start();
 +}
 +
-+void SettingsService::flushChanges()
++void SettingsSession::flushChanges()
 +{
 +    const QSet<QString> keys = std::exchange(mDirtyKeys, {}), lists = std::exchange(mDirtyLists, {});
 +
@@ -2662,12 +2868,12 @@ index 0000000..415bda3
 +            putTrue(w, "schema");
 +        });
 +}
-diff --git a/src/settingsservice.h b/src/settingsservice.h
+diff --git a/src/settingssession.h b/src/settingssession.h
 new file mode 100644
-index 0000000..a3fd5b4
+index 0000000..0e55dea
 --- /dev/null
-+++ b/src/settingsservice.h
-@@ -0,0 +1,136 @@
++++ b/src/settingssession.h
+@@ -0,0 +1,107 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -2685,71 +2891,44 @@ index 0000000..a3fd5b4
 + * along with this program. If not, see <http://www.gnu.org/licenses/>.
 + */
 +
-+#ifndef SETTINGSSERVICE_H
-+#define SETTINGSSERVICE_H
++#ifndef SETTINGSSESSION_H
++#define SETTINGSSESSION_H
 +
-+#include <QDBusContext>
 +#include <QElapsedTimer>
++#include <QObject>
 +#include <QSet>
 +#include <QTimer>
 +
-+#include "service.h"
-+#include "characteristic.h"
++#include <functional>
++
 +#include "settingsbackend.h"
 +#include "wm_cbor.h"
 +#include "wm_frame.h"
 +
 +struct SettingsArgument;
 +struct SettingsField;
-+class SettingsFiles;
 +class SshBackend;
 +class TimeBackend;
 +
-+class SettingsRequestChrc : public Characteristic, protected QDBusContext
++/* Settings, watchfaces and wallpapers for one client: docs/protocol.md of asteroid-watch-manager, without what carries
++ * it. Everything the client can name comes from the table of settingstable.cpp. Outside of a session nothing is watched. */
++class SettingsSession : public QObject
 +{
 +    Q_OBJECT
 +public:
-+    SettingsRequestChrc(QDBusConnection bus, int index, Service *service)
-+        : Characteristic(bus, index, WM_SETTINGS_REQUEST, {"encrypt-authenticated-write"}, service) {}
++    enum Kind {
++        Phone,
++        Computer // without the page ssh
++    };
++    typedef std::function<void(const QByteArray &chunk)> Sink;
 +
-+public slots:
-+    void WriteValue(QByteArray value, QVariantMap options);
++    SettingsSession(Kind kind, Sink sink, QObject *parent = nullptr);
 +
-+signals:
-+    void written(QByteArray value, QString device, uint mtu, bool *taken);
-+};
-+
-+class SettingsResponseChrc : public Characteristic
-+{
-+    Q_OBJECT
-+public:
-+    SettingsResponseChrc(QDBusConnection bus, int index, Service *service)
-+        : Characteristic(bus, index, WM_SETTINGS_RESPONSE, {"encrypt-authenticated-read", "encrypt-authenticated-notify"}, service) {}
-+
-+    void send(const QByteArray &chunk);
-+
-+public slots:
-+    QByteArray ReadValue(QVariantMap) { return QByteArray(); }
-+    void StartNotify() { emit notifying(true); }
-+    void StopNotify() { emit notifying(false); }
-+
-+signals:
-+    void notifying(bool on);
-+};
-+
-+/* Settings, watchfaces and wallpapers for the phone: docs/protocol.md of asteroid-watch-manager. Everything the phone
-+ * can name comes from the table of settingstable.cpp. Without a phone in a session nothing is watched. */
-+class SettingsService : public Service
-+{
-+    Q_OBJECT
-+public:
-+    explicit SettingsService(int index, QDBusConnection bus, QObject *parent = 0);
-+
-+private slots:
-+    void onWritten(QByteArray value, QString device, uint mtu, bool *taken);
-+    void onNotifying(bool on);
-+    void forget();
-+    void deviceChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
++    // One value of the request characteristic
++    void request(const QByteArray &value, uint mtu);
++    // Drops an unfinished message
++    void dropMessage();
++    void end();
 +
 +private:
 +    typedef std::function<void(struct wm_writer *)> Body;
@@ -2781,7 +2960,7 @@ index 0000000..a3fd5b4
 +    void reply(quint8 request, quint16 id, const Body &body);
 +    void error(quint16 id, const QString &code, const QString &key = QString(), const QString &message = QString(), int max = -1);
 +
-+    SettingsResponseChrc *mResponse;
++    Sink mSink;
 +    QList<SettingsBackend *> mBackends;
 +    TimeBackend *mTime;
 +    SshBackend *mSsh = nullptr;
@@ -2789,8 +2968,6 @@ index 0000000..a3fd5b4
 +    QByteArray mBuffer;
 +    wm_rx mRx;
 +    QElapsedTimer mClock;
-+    qint64 mLastWrite = 0;
-+    QString mDevice;
 +    uint mMtu = WM_MTU_MIN;
 +
 +    bool mSession = false;
@@ -2803,13 +2980,13 @@ index 0000000..a3fd5b4
 +    QTimer mChangeTimer;
 +};
 +
-+#endif // SETTINGSSERVICE_H
++#endif // SETTINGSSESSION_H
 diff --git a/src/settingsssh.cpp b/src/settingsssh.cpp
 new file mode 100644
-index 0000000..8699ad5
+index 0000000..d2735fd
 --- /dev/null
 +++ b/src/settingsssh.cpp
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,258 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -2918,6 +3095,8 @@ index 0000000..8699ad5
 +               return a.id == b.id && a.label == b.label && a.more == b.more;
 +           });
 +    mKeys = keys;
++    // Older services do not say
++    mAccounts = all.value("Accounts", QStringList { "root", "ceres" }).toStringList();
 +
 +    put("ssh.enabled", all["Enabled"].toBool());
 +    put("ssh.password", all["PasswordLogin"].toBool());
@@ -2936,7 +3115,8 @@ index 0000000..8699ad5
 +    if (list == "sshkeys")
 +        *items = mKeys;
 +    else if (list == "sshaccounts")
-+        *items = { { "root", "root", {} }, { "ceres", "ceres", {} } };
++        for (const QString &account : mAccounts)
++            *items << SettingsItem { account, account, {} };
 +    else
 +        return false;
 +    return true;
@@ -3065,6 +3245,176 @@ index 0000000..8699ad5
 +    QDBusConnection::sessionBus().asyncCall(method(NOTIFICATIONS_SERVICE_NAME, NOTIFICATIONS_PATH_BASE, NOTIFICATIONS_MAIN_IFACE, "Notify",
 +        { QString("SSH"), 0u, QString("ios-key-outline"), what, detail, QStringList(), hints, -1 }));
 +}
+diff --git a/src/settingsstream.cpp b/src/settingsstream.cpp
+new file mode 100644
+index 0000000..6c1a03d
+--- /dev/null
++++ b/src/settingsstream.cpp
+@@ -0,0 +1,107 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsstream.h"
++
++#include <QTimer>
++
++#include <cerrno>
++#include <sys/socket.h>
++
++// Above the first no requests are read; events can come above the second only when nobody reads
++#define OUT_FULL 65536
++#define OUT_MAX (1 << 20)
++// What was begun, as a restart that is answered first
++#define LINGER_MS 5000
++
++SettingsStream::SettingsStream(int socket, QObject *parent)
++    : QObject(parent), mSocket(socket), mReadable(socket, QSocketNotifier::Read), mWritable(socket, QSocketNotifier::Write),
++      mSession(SettingsSession::Computer, [this](const QByteArray &chunk) { put(chunk); })
++{
++    wm_stream_init(&mIn);
++    mWritable.setEnabled(false);
++    connect(&mReadable, &QSocketNotifier::activated, this, &SettingsStream::read);
++    connect(&mWritable, &QSocketNotifier::activated, this, &SettingsStream::write);
++}
++
++void SettingsStream::finish()
++{
++    if (mEnded)
++        return;
++    mEnded = true;
++    mReadable.setEnabled(false);
++    mWritable.setEnabled(false);
++    mSession.end();
++    QTimer::singleShot(LINGER_MS, this, &SettingsStream::ended);
++}
++
++void SettingsStream::read()
++{
++    char bytes[4096];
++    const ssize_t n = recv(mSocket, bytes, sizeof(bytes), MSG_DONTWAIT);
++
++    if (n < 0 && (errno == EAGAIN || errno == EINTR))
++        return;
++    if (n <= 0)
++        return finish();
++    mPending.append(bytes, n);
++    requests();
++}
++
++/* As many as there is room for the answers of */
++void SettingsStream::requests()
++{
++    wm_packet packet;
++    size_t used;
++
++    while (!mEnded && !mPending.isEmpty() && mOut.size() < OUT_FULL) {
++        const int r = wm_stream_feed(&mIn, reinterpret_cast<const uint8_t *>(mPending.constData()), size_t(mPending.size()), &used, &packet);
++        if (r < 0 || (r == 1 && (packet.service != WM_SETTINGS || packet.channel != WM_REQUEST)))
++            return finish();
++        mPending.remove(0, qsizetype(used));
++        if (r == 1)
++            mSession.request(QByteArray(reinterpret_cast<const char *>(packet.value), qsizetype(packet.size)), WM_STREAM_MTU);
++    }
++    if (!mEnded)
++        mReadable.setEnabled(mPending.isEmpty());
++}
++
++void SettingsStream::put(const QByteArray &chunk)
++{
++    uint8_t header[WM_STREAM_HEADER];
++
++    if (mEnded)
++        return;
++    // The session is not ended from within
++    if (mOut.size() > OUT_MAX)
++        return QTimer::singleShot(0, this, &SettingsStream::finish);
++    wm_stream_header(header, WM_SETTINGS, WM_RESPONSE, size_t(chunk.size()));
++    mOut.append(reinterpret_cast<const char *>(header), sizeof(header)).append(chunk);
++    mWritable.setEnabled(true);
++}
++
++void SettingsStream::write()
++{
++    const ssize_t n = send(mSocket, mOut.constData(), size_t(mOut.size()), MSG_NOSIGNAL | MSG_DONTWAIT);
++
++    if (n < 0 && errno != EAGAIN && errno != EINTR)
++        return finish();
++    if (n > 0)
++        mOut.remove(0, n);
++    mWritable.setEnabled(!mOut.isEmpty());
++    requests();
++}
+diff --git a/src/settingsstream.h b/src/settingsstream.h
+new file mode 100644
+index 0000000..64de3fa
+--- /dev/null
++++ b/src/settingsstream.h
+@@ -0,0 +1,51 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SETTINGSSTREAM_H
++#define SETTINGSSTREAM_H
++
++#include <QSocketNotifier>
++
++#include "settingssession.h"
++#include "wm_stream.h"
++
++/* The settings session over a connected socket, for a computer: the stream transport of docs/protocol.md */
++class SettingsStream : public QObject
++{
++    Q_OBJECT
++public:
++    explicit SettingsStream(int socket, QObject *parent = nullptr);
++
++signals:
++    void ended();
++
++private:
++    void read();
++    void requests();
++    void write();
++    void put(const QByteArray &chunk);
++    void finish();
++
++    int mSocket;
++    QSocketNotifier mReadable, mWritable;
++    SettingsSession mSession;
++    wm_stream mIn;
++    QByteArray mPending, mOut; // not looked at, not sent
++    bool mEnded = false;
++};
++
++#endif // SETTINGSSTREAM_H
 diff --git a/src/settingssystem.cpp b/src/settingssystem.cpp
 new file mode 100644
 index 0000000..8c03ba0
@@ -3846,6 +4196,73 @@ index 0000000..ebf14e8
 +        setPercent(before, done);
 +    }
 +}
+diff --git a/src/watchsettings.cpp b/src/watchsettings.cpp
+new file mode 100644
+index 0000000..6134122
+--- /dev/null
++++ b/src/watchsettings.cpp
+@@ -0,0 +1,61 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <QCoreApplication>
++#include <QDBusConnection>
++
++#include <pwd.h>
++#include <stdio.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#include "settingsstream.h"
++
++/* For root, the user it runs as, and the user of watch-bridge */
++static bool allowed(int socket)
++{
++    struct ucred peer;
++    socklen_t size = sizeof(peer);
++
++    if (getsockopt(socket, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0)
++        return false;
++    if (peer.uid == 0 || peer.uid == getuid())
++        return true;
++    const struct passwd *bridge = getpwnam("watchman");
++    return bridge && bridge->pw_uid == peer.uid;
++}
++
++/* Settings for a computer: one process per connection, which systemd hands over as the standard input */
++int main(int argc, char **argv)
++{
++    if (!allowed(STDIN_FILENO)) {
++        fprintf(stderr, "Not a connection, or not from the bridge.\n");
++        return 1;
++    }
++
++    QCoreApplication app(argc, argv);
++
++    if (!QDBusConnection::systemBus().isConnected() || !QDBusConnection::sessionBus().isConnected()) {
++        fprintf(stderr, "Cannot connect to the D-Bus system or session bus.\n");
++        return 2;
++    }
++
++    SettingsStream stream(STDIN_FILENO);
++
++    QObject::connect(&stream, &SettingsStream::ended, &app, &QCoreApplication::quit);
++    return app.exec();
++}
 diff --git a/src/wm_cbor.c b/src/wm_cbor.c
 new file mode 100644
 index 0000000..11976cd
@@ -4479,6 +4896,132 @@ index 0000000..ce70490
 +    size_t size;
 +};
 +bool wm_data_read(const uint8_t *value, size_t n, struct wm_data *data);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/wm_stream.c b/src/wm_stream.c
+new file mode 100644
+index 0000000..b0604a2
+--- /dev/null
++++ b/src/wm_stream.c
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "wm_stream.h"
++
++#include <string.h>
++
++void wm_stream_init(struct wm_stream *s)
++{
++    s->len = 0;
++}
++
++static size_t size_of(const uint8_t *header)
++{
++    return (size_t)(header[2] | header[3] << 8);
++}
++
++static int valid(const uint8_t *header)
++{
++    return header[0] <= WM_FILES && header[1] >= WM_REQUEST && header[1] <= WM_DATA_VALUE &&
++           (header[1] != WM_DATA_VALUE || header[0] == WM_FILES) && size_of(header) >= 1 && size_of(header) <= WM_CHUNK_MAX;
++}
++
++/* Copies until buf has end bytes */
++static int fill(struct wm_stream *s, size_t end, const uint8_t **bytes, size_t *n)
++{
++    size_t take = end - s->len < *n ? end - s->len : *n;
++
++    memcpy(s->buf + s->len, *bytes, take);
++    s->len += take;
++    *bytes += take;
++    *n -= take;
++    return s->len == end;
++}
++
++int wm_stream_feed(struct wm_stream *s, const uint8_t *bytes, size_t n, size_t *used, struct wm_packet *packet)
++{
++    size_t all = n;
++
++    *used = 0;
++    if (s->len == (size_t)-1)
++        return -1;
++    if (s->len < WM_STREAM_HEADER && !fill(s, WM_STREAM_HEADER, &bytes, &n)) {
++        *used = all - n;
++        return 0;
++    }
++    if (!valid(s->buf)) {
++        s->len = (size_t)-1;
++        return -1;
++    }
++    if (!fill(s, WM_STREAM_HEADER + size_of(s->buf), &bytes, &n)) {
++        *used = all - n;
++        return 0;
++    }
++    *used = all - n;
++    packet->service = s->buf[0];
++    packet->channel = s->buf[1];
++    packet->value = s->buf + WM_STREAM_HEADER;
++    packet->size = s->len - WM_STREAM_HEADER;
++    packet->whole = s->buf;
++    s->len = 0;
++    return 1;
++}
++
++void wm_stream_header(uint8_t header[WM_STREAM_HEADER], uint8_t service, uint8_t channel, size_t size)
++{
++    header[0] = service;
++    header[1] = channel;
++    header[2] = (uint8_t)size;
++    header[3] = (uint8_t)(size >> 8);
++}
+diff --git a/src/wm_stream.h b/src/wm_stream.h
+new file mode 100644
+index 0000000..3cb7118
+--- /dev/null
++++ b/src/wm_stream.h
+@@ -0,0 +1,45 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Values of the characteristics over a stream, as in docs/protocol.md */
++#ifndef WM_STREAM_H
++#define WM_STREAM_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "wm_frame.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define WM_STREAM_HEADER 4
++#define WM_STREAM_MAX (WM_STREAM_HEADER + WM_CHUNK_MAX)
++/* The MTU that gives the longest values */
++#define WM_STREAM_MTU (WM_CHUNK_MAX + 3)
++
++enum wm_service { WM_BRIDGE = 0, WM_SETTINGS = 1, WM_FILES = 2 };
++enum wm_channel { WM_REQUEST = 1, WM_RESPONSE = 2, WM_DATA_VALUE = 3 };
++
++struct wm_stream {
++    uint8_t buf[WM_STREAM_MAX];
++    size_t len;
++};
++
++struct wm_packet {
++    uint8_t service, channel;
++    const uint8_t *value; /* valid until the next call with the same stream */
++    size_t size;
++    const uint8_t *whole; /* with its header */
++};
++
++void wm_stream_init(struct wm_stream *s);
++/* Takes bytes up to the end of a packet, *used of them. 1: *packet is complete, 0: more bytes are needed,
++ * -1: not a packet, nothing can be read from this stream any more. */
++int wm_stream_feed(struct wm_stream *s, const uint8_t *bytes, size_t n, size_t *used, struct wm_packet *packet);
++/* size is 1 to WM_CHUNK_MAX */
++void wm_stream_header(uint8_t header[WM_STREAM_HEADER], uint8_t service, uint8_t channel, size_t size);
 +
 +#ifdef __cplusplus
 +}

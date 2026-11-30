@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A phone against asteroid-btsyncd: run.py <asteroid-btsyncd> <vectors.json> [name of a test …]"""
+"""A phone against asteroid-btsyncd, and a computer against watch-settings beside it: run.py <asteroid-btsyncd> <vectors.json> [name of a test …]"""
 import datetime
 import json
 import os
 import pathlib
 import random
 import re
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -190,6 +192,9 @@ class Phone:
             dbus_interface="org.bluez.GattCharacteristic1", reply_handler=lambda: done.append(1), error_handler=done.append)
         assert until(lambda: done)
 
+    def leave(self):
+        self.notify(False)
+
     def send(self, kind, body, raw=None, ident=None):
         if ident is None:
             self.next = self.next % 65535 + 1
@@ -242,6 +247,64 @@ class Phone:
         self.process.terminate()
         self.process.wait(20)
         return code
+
+
+class Desk(Phone):
+    """A computer, with a process of its own as systemd starts it"""
+
+    def run(self):
+        self.mtu = 515
+        self.log = open(tmp / "btsyncd.log", "ab")
+        self.socket, theirs = socket.socketpair()
+        self.process = subprocess.Popen([self.binary], stdin=theirs, stdout=self.log, stderr=self.log)
+        theirs.close()
+        self.bytes, self.closed = b"", False
+        self.socket.setblocking(False)
+        self.source = GLib.io_add_watch(self.socket.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, self.readable)
+
+    def readable(self, fd, condition):
+        try:
+            data = self.socket.recv(65536)
+        except ConnectionResetError:
+            data = b""
+        self.closed = self.closed or not data
+        self.bytes += data
+        while len(self.bytes) >= 4:
+            service, channel, size = struct.unpack("<BBH", self.bytes[:4])
+            assert (service, channel) == (1, 2) and 1 <= size <= 512
+            if len(self.bytes) < 4 + size:
+                break
+            value, self.bytes = self.bytes[4:4 + size], self.bytes[4 + size:]
+            self.notified(None, {"Value": value}, [])
+        return not self.closed
+
+    def packets(self, data):
+        sent = 0
+
+        def more():
+            nonlocal sent
+            try:
+                sent += self.socket.send(data[sent:])
+            except BlockingIOError:
+                pass
+            return sent == len(data)
+        assert until(more, 30)
+
+    def write(self, value, device=None, **options):
+        if value[:512]:
+            self.packets(struct.pack("<BBH", 1, 1, len(value[:512])) + value[:512])
+
+    def leave(self):
+        if not self.closed:
+            GLib.source_remove(self.source)
+        self.closed = True
+        self.socket.close()
+
+    def stop(self):
+        code = super().stop()
+        left, self.closed = self.closed, self.closed or not GLib.source_remove(self.source)
+        self.socket.close()
+        return None if left else code
 
 
 class Failure(dict):
@@ -671,6 +734,8 @@ def test_ssh(watch, phone):
     assert f["ssh.sessions"]["value"] == "2" and f["ssh.hostkey"]["value"] == "SHA256:host" and f["ssh.password"]["if"] == "ssh.enabled"
     assert [(a["key"], a["type"], a.get("min"), a.get("max")) for a in f["ssh.set_password"]["args"]] == [("pass", "secret", 8, 64), ("again", "secret", 8, 64)]
     assert phone.ask(ITEMS, {"list": "sshaccounts"}) == {"items": [{"id": "root", "label": "root"}, {"id": "ceres", "label": "ceres"}], "more": False}
+    watch.ssh.change(Accounts=dbus.Array(["root", "ceres", "watchman"], signature="s"))
+    assert until(lambda: phone.ask(ITEMS, {"list": "sshaccounts"})["items"][2:] == [{"id": "watchman", "label": "watchman"}], 5)
     fixed = {"id": "root/SHA256:fixed", "label": "service", "account": "root", "detail": "ssh-rsa 3072 SHA256:fixed", "fixed": True}
     assert phone.ask(ITEMS, {"list": "sshkeys"}) == {"items": [fixed], "more": False}
     # The switches
@@ -788,7 +853,7 @@ def test_power(watch, phone):
     failed(phone.set("power.bootloader", None), "failed")
     assert phone.set("power.reboot", {})["value"] is None
     # It starts also when the phone is gone
-    phone.notify(False)
+    phone.leave()
     assert until(lambda: watch.login.calls[-1][0] == "Reboot", 3)
 
 
@@ -910,9 +975,9 @@ def test_items(watch, phone):
 def test_previews(watch, phone):
     phone.hello()
     whole = bytes(range(256)) * 100
-    for phone.mtu in (517, 185, 23):
+    for phone.mtu in (517, 185, 23) if type(phone) is Phone else (515,):
         assert phone.ask(PREVIEW, {"list": "faces", "id": "000-default-digital"}) == {"id": "000-default-digital", "mime": "image/webp", "data": whole}
-    phone.mtu = 517
+    phone.mtu = 517 if type(phone) is Phone else 515
     assert phone.ask(PREVIEW, {"list": "wallpapers", "id": "system/011-egil-sjøholt.jpg"}) \
         == {"id": "system/011-egil-sjøholt.jpg", "mime": "image/jpeg", "data": b"thumb"}
     for name, ident in (("faces", "my-face"), ("faces", "../../x"), ("faces", "005-analog-circle-shades"), ("wallpapers", "user/phone-001.jpg"),
@@ -1156,12 +1221,115 @@ def test_noise(watch, phone):
     assert phone.schema()
 
 
+GATT = "flags small_mtu agent_is_closed ssh ssh_phone_gone ssh_late second_phone session_end bluez_gone signals_after_the_end write_options schema".split()
+
+
+def desk_schema(watch, desk):
+    """What the phone has, without SSH"""
+    phone = Phone(watch, sys.argv[1])
+    try:
+        phone.hello()
+        wanted = [p for p in phone.schema() if p["id"] != "ssh"]
+    finally:
+        phone.stop()
+    desk.hello()
+    failed(desk.set("ssh.enabled", False), "unknown_key")
+    pages = desk.schema()
+    assert [p["id"] for p in pages] == [p["id"] for p in wanted]
+    clock = ("time.now", "date.now", "about.uptime")
+    plain = lambda ps: [f for p in ps for f in p["fields"] if f["key"] not in clock]
+    assert plain(pages) == plain(wanted)
+    for key, value in (("ssh.enabled", False), ("ssh.password", True), ("ssh.add", {"account": "root", "key": "x"}), ("ssh.nothing", 1)):
+        failed(desk.set(key, value), "unknown_key")
+    for name in ("sshkeys", "sshaccounts"):
+        failed(desk.ask(ITEMS, {"list": name}), "not_found")
+    assert watch.ssh.calls == [], watch.ssh.calls
+
+
+def desk_beside_phone(watch, desk):
+    """Two sessions, with the same ids, that see each other's changes"""
+    phone, other = Phone(watch, sys.argv[1]), Desk(watch, desk.binary)
+    try:
+        for one in (phone, desk, other):
+            one.hello()
+            one.schema()
+            one.next = 100
+        assert desk.set("display.brightness", 20)["value"] == 20
+        assert phone.changed("display.brightness", 20) and other.changed("display.brightness", 20)
+        assert phone.set("units.h12", True)["value"] is True
+        assert desk.changed("units.h12", True) and other.changed("units.h12", True)
+        assert other.ask(ITEMS, {"list": "faces"}) == phone.ask(ITEMS, {"list": "faces"}) == desk.ask(ITEMS, {"list": "faces"})
+        # Over the limit of one the others are served
+        watch.mce.delay = 1000
+        ids = [desk.send(SET, {"key": "display.brightness", "value": 50}) for _ in range(5)]
+        assert desk.answer(ids[4])[1]["code"] == "busy"
+        assert phone.set("units.fahrenheit", True)["value"] is True
+        watch.mce.delay = 0
+        assert all(desk.answer(i)[0] == SET | 0x80 for i in ids[:4])
+        # One goes, the others do not notice
+        other.leave()
+        assert until(lambda: other.process.poll() is not None)
+        assert other.process.returncode == 0
+        phone.notify(False)
+        assert desk.set("nightstand.delay", 10)["value"] == 10
+    finally:
+        phone.stop()
+        other.stop()
+
+
+def desk_ends(watch, desk):
+    """With the connection, and with a packet that is none"""
+    for bad in (b"\x02\x01\x01\x00a", b"\x00\x02\x01\x00a", b"\x01\x02\x01\x00a", b"\x01\x03\x01\x00a", b"\x01\x01\x00\x00", b"\x01\x01\x01\x02", b"SSH-2.0"):
+        d = Desk(watch, desk.binary)
+        d.hello()
+        d.packets(bad)
+        assert until(lambda: d.process.poll() is not None), bad
+        assert d.process.returncode == 0, d.process.returncode
+        d.stop()
+    # In pieces
+    for byte in struct.pack("<BBH", 1, 1, 10) + b"\x80\x04\x00\x01\x05\x00" + cbor2.dumps({"v": 1}):
+        desk.packets(bytes([byte]))
+    assert desk.answer(5)[1] == {"v": 1}
+
+
+def desk_does_not_read(watch, desk):
+    """It is not read either, and loses nothing"""
+    desk.hello()
+    GLib.source_remove(desk.source)
+    desk.next = 1000
+    request = b"\x80" + struct.pack("<HBH", 1, SCHEMA, 7) + b"\xa0"
+    packet = struct.pack("<BBH", 1, 1, len(request)) + request
+    sent, end = 0, time.monotonic() + 30
+    quiet = time.monotonic()
+    while time.monotonic() - quiet < 2:
+        assert time.monotonic() < end, sent
+        try:
+            sent += desk.socket.send(packet)
+            quiet = time.monotonic()
+        except BlockingIOError:
+            settle(0.02)
+    rss = int(re.search(r"VmRSS:\s+(\d+)", pathlib.Path(f"/proc/{desk.process.pid}/status").read_text()).group(1))
+    before = len(desk.messages)
+    desk.source = GLib.io_add_watch(desk.socket.fileno(), GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN | GLib.IOCondition.HUP, desk.readable)
+    assert until(lambda: len(desk.messages) - before >= sent // len(packet), 60), (sent // len(packet), len(desk.messages))
+    assert desk.process.poll() is None and rss < 600000, rss
+
+
+def desk_stranger(watch, desk):
+    """Not a socket"""
+    assert subprocess.run([desk.binary], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode == 1
+
+
 def main():
     files()
     wanted = sys.argv[3:]
-    tests = [(n, t) for n, t in globals().items() if n.startswith("test_") and (not wanted or n[5:] in wanted)]
+    desk = pathlib.Path(sys.argv[1]).with_name("watch-settings")
+    tests = [(n[5:], t, Phone, sys.argv[1]) for n, t in globals().items() if n.startswith("test_")]
+    tests += [("desk " + n, t, Desk, str(desk)) for n, t, _, _ in tests if n not in GATT]
+    tests += [("desk " + n[5:], t, Desk, str(desk)) for n, t in globals().items() if n.startswith("desk_")]
+    tests = [t for t in tests if not wanted or t[0] in wanted or t[0].replace(" ", "_") in wanted]
     bad = 0
-    for name, test in tests:
+    for name, test, kind, binary in tests:
         dconf("reset", "-f", "/")
         files()
         watch = Watch(getattr(test, "without", ()))
@@ -1169,19 +1337,19 @@ def main():
         log.write_bytes(b"")
         phone, problem = None, ""
         try:
-            phone = Phone(watch, sys.argv[1])
+            phone = kind(watch, binary)
             test(watch, phone)
         except Exception:
             problem = traceback.format_exc()
         if phone:
             code = phone.stop()
             if code is not None:
-                problem += f"btsyncd ended with {code}\n"
+                problem += f"it ended with {code}\n"
         text = log.read_text(errors="replace")
         for line in text.splitlines():
             if "ERROR: AddressSanitizer" in line or "runtime error" in line or "ASSERT" in line:
                 problem += line + "\n"
-        print(("ok   " if not problem else "FAIL ") + name[5:], flush=True)
+        print(("ok   " if not problem else "FAIL ") + name, flush=True)
         if problem:
             bad += 1
             print(problem)
