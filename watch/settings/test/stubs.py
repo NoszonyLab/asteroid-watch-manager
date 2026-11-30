@@ -208,6 +208,81 @@ class Login(Object):
         self.called("PowerOff", time.monotonic())
 
 
+class Ssh(Object):
+    interface = "org.asteroidos.Ssh1"
+    FIXED = ("root", "SHA256:fixed", "ssh-rsa 3072", "service", True)
+
+    def __init__(self, bus):
+        self.delay = 0
+        self.busy = 0
+        super().__init__(bus, "org.asteroidos.Ssh1", "/org/asteroidos/Ssh", Enabled=True, PasswordLogin=False, PasswordSet=False,
+                         Sessions=dbus.UInt32(2), HostKey="SHA256:host", Keys=self.keys([self.FIXED]))
+
+    def keys(self, entries):
+        return dbus.Array([dbus.Struct(e, signature="ssssb") for e in entries], signature="(ssssb)")
+
+    @dbus.service.method(PROPERTIES, "s", "a{sv}", async_callbacks=("ok", "failed"))
+    def GetAll(self, interface, ok, failed):
+        GLib.timeout_add(max(0, int((self.busy - time.monotonic()) * 1000)), lambda: ok(dbus.Dictionary(self.properties, signature="sv")))
+
+    def refuse(self, code):
+        raise dbus.DBusException("something secret", name="org.asteroidos.Ssh1.Error." + code)
+
+    @dbus.service.method("org.asteroidos.Ssh1", "b", "", async_callbacks=("ok", "failed"))
+    def SetEnabled(self, on, ok, failed):
+        self.called("SetEnabled", bool(on))
+        # One call at a time, as the service
+        self.busy = time.monotonic() + self.delay / 1000
+        self.change(Enabled=dbus.Boolean(on), Sessions=dbus.UInt32(0))
+        GLib.timeout_add(self.delay, lambda: ok())
+
+    @dbus.service.method("org.asteroidos.Ssh1", "b", "")
+    def SetPasswordLogin(self, on):
+        self.called("SetPasswordLogin", bool(on))
+        if "half" in self.fail:
+            self.properties["PasswordLogin"] = dbus.Boolean(on)
+            self.refuse("Failed")
+        self.change(PasswordLogin=dbus.Boolean(on))
+
+    @dbus.service.method("org.asteroidos.Ssh1", "s", "")
+    def SetPassword(self, password):
+        self.called("SetPassword", str(password))
+        if password.startswith("bad"):
+            self.refuse("BadPassword")
+        self.change(PasswordSet=dbus.Boolean(True))
+
+    @dbus.service.method("org.asteroidos.Ssh1", "", "")
+    def RemovePassword(self):
+        self.called("RemovePassword")
+        self.change(PasswordSet=dbus.Boolean(False), PasswordLogin=dbus.Boolean(False))
+
+    @dbus.service.method("org.asteroidos.Ssh1", "sss", "s")
+    def AddKey(self, account, line, name):
+        self.called("AddKey", str(account), str(line), str(name))
+        if line in ("BadKey", "WeakKey", "PrivateKey", "Exists", "Full"):
+            self.refuse(str(line))
+        self.change(Keys=self.keys([*self.properties["Keys"], (account, "SHA256:new", "ssh-ed25519 256", name, False)]))
+        return "SHA256:new"
+
+    @dbus.service.method("org.asteroidos.Ssh1", "ss", "")
+    def RemoveKey(self, account, ident):
+        self.called("RemoveKey", str(account), str(ident))
+        if ident == "SHA256:fixed":
+            self.refuse("Fixed")
+        self.change(Keys=self.keys([k for k in self.properties["Keys"] if (k[0], k[1]) != (account, ident)]))
+
+
+class Notifications(Object):
+    def __init__(self, bus):
+        super().__init__(bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications")
+
+    @dbus.service.method("org.freedesktop.Notifications", "susssasa{sv}i", "u")
+    def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
+        if app == "SSH":
+            self.called("Notify", str(summary), str(body))
+        return dbus.UInt32(1)
+
+
 class Usb(Object):
     def __init__(self, bus):
         self.mode = "developer_mode"

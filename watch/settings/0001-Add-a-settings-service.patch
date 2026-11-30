@@ -11,28 +11,31 @@ is watched.
 
 Upstream-Status: Pending
 ---
- src/CMakeLists.txt       |  19 +
- src/application.cpp      |   2 +
- src/settingsbackend.cpp  | 154 ++++++++
- src/settingsbackend.h    | 101 +++++
- src/settingsbackends.h   | 270 ++++++++++++++
- src/settingsconnman.cpp  | 300 +++++++++++++++
- src/settingsdconf.cpp    | 405 ++++++++++++++++++++
- src/settingsfiles.cpp    | 151 ++++++++
- src/settingslanguage.cpp |  99 +++++
- src/settingsmce.cpp      | 112 ++++++
- src/settingsservice.cpp  | 770 +++++++++++++++++++++++++++++++++++++++
- src/settingsservice.h    | 134 +++++++
- src/settingssystem.cpp   | 217 +++++++++++
- src/settingstable.cpp    | 212 +++++++++++
- src/settingstable.h      |  60 +++
- src/settingstime.cpp     | 113 ++++++
- src/settingsvolume.cpp   | 131 +++++++
- src/wm_cbor.c            | 343 +++++++++++++++++
- src/wm_cbor.h            |  72 ++++
- src/wm_frame.c           | 115 ++++++
- src/wm_frame.h           |  84 +++++
- 21 files changed, 3864 insertions(+)
+ i18n/asteroid-btsyncd.en_GB.ts |  40 ++
+ i18n/asteroid-btsyncd.pl.ts    |  40 ++
+ src/CMakeLists.txt             |  20 +
+ src/application.cpp            |   2 +
+ src/settingsbackend.cpp        | 154 +++++++
+ src/settingsbackend.h          | 101 +++++
+ src/settingsbackends.h         | 299 +++++++++++++
+ src/settingsconnman.cpp        | 300 +++++++++++++
+ src/settingsdconf.cpp          | 405 +++++++++++++++++
+ src/settingsfiles.cpp          | 151 +++++++
+ src/settingslanguage.cpp       |  99 +++++
+ src/settingsmce.cpp            | 112 +++++
+ src/settingsservice.cpp        | 772 +++++++++++++++++++++++++++++++++
+ src/settingsservice.h          | 136 ++++++
+ src/settingsssh.cpp            | 255 +++++++++++
+ src/settingssystem.cpp         | 217 +++++++++
+ src/settingstable.cpp          | 230 ++++++++++
+ src/settingstable.h            |  60 +++
+ src/settingstime.cpp           | 113 +++++
+ src/settingsvolume.cpp         | 131 ++++++
+ src/wm_cbor.c                  | 343 +++++++++++++++
+ src/wm_cbor.h                  |  72 +++
+ src/wm_frame.c                 | 115 +++++
+ src/wm_frame.h                 |  84 ++++
+ 24 files changed, 4251 insertions(+)
  create mode 100644 src/settingsbackend.cpp
  create mode 100644 src/settingsbackend.h
  create mode 100644 src/settingsbackends.h
@@ -43,6 +46,7 @@ Upstream-Status: Pending
  create mode 100644 src/settingsmce.cpp
  create mode 100644 src/settingsservice.cpp
  create mode 100644 src/settingsservice.h
+ create mode 100644 src/settingsssh.cpp
  create mode 100644 src/settingssystem.cpp
  create mode 100644 src/settingstable.cpp
  create mode 100644 src/settingstable.h
@@ -53,11 +57,111 @@ Upstream-Status: Pending
  create mode 100644 src/wm_frame.c
  create mode 100644 src/wm_frame.h
 
+diff --git a/i18n/asteroid-btsyncd.en_GB.ts b/i18n/asteroid-btsyncd.en_GB.ts
+index 498d688..0505bcf 100644
+--- a/i18n/asteroid-btsyncd.en_GB.ts
++++ b/i18n/asteroid-btsyncd.en_GB.ts
+@@ -13,5 +13,45 @@
+         <source>Disconnected</source>
+         <translation>Disconnected</translation>
+     </message>
++    <message id="id-ssh-on">
++        <source>SSH switched on</source>
++        <translation>SSH switched on</translation>
++    </message>
++    <message id="id-ssh-off">
++        <source>SSH switched off</source>
++        <translation>SSH switched off</translation>
++    </message>
++    <message id="id-ssh-login-on">
++        <source>SSH password login on</source>
++        <translation>SSH password login on</translation>
++    </message>
++    <message id="id-ssh-login-off">
++        <source>SSH password login off</source>
++        <translation>SSH password login off</translation>
++    </message>
++    <message id="id-ssh-password-set">
++        <source>SSH password set</source>
++        <translation>SSH password set</translation>
++    </message>
++    <message id="id-ssh-password-removed">
++        <source>SSH password removed</source>
++        <translation>SSH password removed</translation>
++    </message>
++    <message id="id-ssh-key-added">
++        <source>SSH key added</source>
++        <translation>SSH key added</translation>
++    </message>
++    <message id="id-ssh-key-removed">
++        <source>SSH key removed</source>
++        <translation>SSH key removed</translation>
++    </message>
++    <message id="id-ssh-login-open">
++        <source>SSH password login on, without a password</source>
++        <translation>SSH password login on, without a password</translation>
++    </message>
++    <message id="id-ssh-unknown">
++        <source>SSH: the phone may have changed something</source>
++        <translation>SSH: the phone may have changed something</translation>
++    </message>
+ </context>
+ </TS>
+diff --git a/i18n/asteroid-btsyncd.pl.ts b/i18n/asteroid-btsyncd.pl.ts
+index c4e7e43..269a22a 100644
+--- a/i18n/asteroid-btsyncd.pl.ts
++++ b/i18n/asteroid-btsyncd.pl.ts
+@@ -13,5 +13,45 @@
+         <source>Disconnected</source>
+         <translation>Odłączono</translation>
+     </message>
++    <message id="id-ssh-on">
++        <source>SSH switched on</source>
++        <translation>SSH włączone</translation>
++    </message>
++    <message id="id-ssh-off">
++        <source>SSH switched off</source>
++        <translation>SSH wyłączone</translation>
++    </message>
++    <message id="id-ssh-login-on">
++        <source>SSH password login on</source>
++        <translation>Logowanie hasłem przez SSH włączone</translation>
++    </message>
++    <message id="id-ssh-login-off">
++        <source>SSH password login off</source>
++        <translation>Logowanie hasłem przez SSH wyłączone</translation>
++    </message>
++    <message id="id-ssh-password-set">
++        <source>SSH password set</source>
++        <translation>Ustawiono hasło SSH</translation>
++    </message>
++    <message id="id-ssh-password-removed">
++        <source>SSH password removed</source>
++        <translation>Usunięto hasło SSH</translation>
++    </message>
++    <message id="id-ssh-key-added">
++        <source>SSH key added</source>
++        <translation>Dodano klucz SSH</translation>
++    </message>
++    <message id="id-ssh-key-removed">
++        <source>SSH key removed</source>
++        <translation>Usunięto klucz SSH</translation>
++    </message>
++    <message id="id-ssh-login-open">
++        <source>SSH password login on, without a password</source>
++        <translation>Logowanie przez SSH włączone, bez hasła</translation>
++    </message>
++    <message id="id-ssh-unknown">
++        <source>SSH: the phone may have changed something</source>
++        <translation>SSH: telefon mógł coś zmienić</translation>
++    </message>
+ </context>
+ </TS>
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 662aa0a..ac5c636 100644
+index 662aa0a..435fa18 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -18,6 +18,19 @@ set(
+@@ -18,6 +18,20 @@ set(
  	ancs.cpp
  	ancs_notification.cpp
  	cts.cpp
@@ -70,6 +174,7 @@ index 662aa0a..ac5c636 100644
 +	settingslanguage.cpp
 +	settingsconnman.cpp
 +	settingssystem.cpp
++	settingsssh.cpp
 +	settingstable.cpp
 +	settingsservice.cpp
 +	wm_cbor.c
@@ -77,7 +182,7 @@ index 662aa0a..ac5c636 100644
  )
  set(
  	HEADERS
-@@ -40,6 +53,12 @@ set(
+@@ -40,6 +54,12 @@ set(
  	ancs.h
  	ancs_notification.h
  	cts.h
@@ -379,10 +484,10 @@ index 0000000..8bf51c6
 +#endif // SETTINGSBACKEND_H
 diff --git a/src/settingsbackends.h b/src/settingsbackends.h
 new file mode 100644
-index 0000000..514c36a
+index 0000000..d42a2b9
 --- /dev/null
 +++ b/src/settingsbackends.h
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,299 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -639,6 +744,35 @@ index 0000000..514c36a
 +
 +protected:
 +    void load() override;
++};
++
++class SshBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    bool items(const QString &list, QList<SettingsItem> *items) override;
++    // Connections come and go without a signal
++    void refresh(std::function<void()> then) { get(then); }
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void propertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
++
++private:
++    void get(std::function<void()> then);
++    void take(const QVariantMap &all);
++    static const QHash<QString, QString> &codes();
++    static bool refused(const QDBusMessage &reply);
++    static QString codeOf(const QDBusMessage &reply);
++    void notifyLogin();
++    static void notify(const QString &what, QString detail);
++
++    QList<SettingsItem> mKeys;
 +};
 +
 +class AboutBackend : public SettingsBackend
@@ -1752,10 +1886,10 @@ index 0000000..2d80a76
 +}
 diff --git a/src/settingsservice.cpp b/src/settingsservice.cpp
 new file mode 100644
-index 0000000..f231370
+index 0000000..415bda3
 --- /dev/null
 +++ b/src/settingsservice.cpp
-@@ -0,0 +1,770 @@
+@@ -0,0 +1,772 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -1828,8 +1962,10 @@ index 0000000..f231370
 +    connect(mResponse, &SettingsResponseChrc::notifying, this, &SettingsService::onNotifying);
 +
 +    mTime = new TimeBackend(this);
++    mSsh = new SshBackend(this);
 +    mBackends = { new DconfBackend(this), new MceBackend(this), new VolumeBackend(this), mTime, new LanguageBackend(this),
-+                  new BluetoothBackend(this), new ConnmanBackend(this), new UsbBackend(this), new PowerBackend(this), new AboutBackend(this) };
++                  new BluetoothBackend(this), new ConnmanBackend(this), new UsbBackend(this), mSsh, new PowerBackend(this),
++                  new AboutBackend(this) };
 +    for (SettingsBackend *backend : std::as_const(mBackends)) {
 +        connect(backend, &SettingsBackend::ready, this, &SettingsService::checkReady);
 +        connect(backend, &SettingsBackend::changed, this, &SettingsService::onChanged);
@@ -2075,7 +2211,7 @@ index 0000000..f231370
 +    const quint16 id = message.id;
 +    switch (message.type) {
 +    case WM_SCHEMA:
-+        return whenReady([this, id] { schema(id); });
++        return whenReady([this, id] { mSsh->refresh([this, id] { schema(id); }); });
 +    // The bytes of the request are gone when the backends are not ready yet
 +    case WM_SET:
 +    case WM_ITEMS:
@@ -2528,10 +2664,10 @@ index 0000000..f231370
 +}
 diff --git a/src/settingsservice.h b/src/settingsservice.h
 new file mode 100644
-index 0000000..1572384
+index 0000000..a3fd5b4
 --- /dev/null
 +++ b/src/settingsservice.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,136 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -2566,6 +2702,7 @@ index 0000000..1572384
 +struct SettingsArgument;
 +struct SettingsField;
 +class SettingsFiles;
++class SshBackend;
 +class TimeBackend;
 +
 +class SettingsRequestChrc : public Characteristic, protected QDBusContext
@@ -2647,6 +2784,7 @@ index 0000000..1572384
 +    SettingsResponseChrc *mResponse;
 +    QList<SettingsBackend *> mBackends;
 +    TimeBackend *mTime;
++    SshBackend *mSsh = nullptr;
 +
 +    QByteArray mBuffer;
 +    wm_rx mRx;
@@ -2666,6 +2804,267 @@ index 0000000..1572384
 +};
 +
 +#endif // SETTINGSSERVICE_H
+diff --git a/src/settingsssh.cpp b/src/settingsssh.cpp
+new file mode 100644
+index 0000000..8699ad5
+--- /dev/null
++++ b/src/settingsssh.cpp
+@@ -0,0 +1,255 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusArgument>
++#include <QDBusConnection>
++#include <QDBusPendingCallWatcher>
++#include <QTimer>
++
++#include <arpa/inet.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++
++#include <memory>
++#include <utility>
++
++#include "common.h"
++
++#define SSH "org.asteroidos.Ssh1"
++#define SSH_PATH "/org/asteroidos/Ssh"
++// Less than the phone waits; what became of the call is found out all the same
++#define SSH_ANSWER_MS 9000
++#define SSH_TIMEOUT_MS 300000
++
++static QString wlanAddress()
++{
++    struct ifaddrs *all = nullptr;
++    char text[INET_ADDRSTRLEN];
++    QString address;
++
++    if (getifaddrs(&all) != 0)
++        return address;
++    for (struct ifaddrs *a = all; a && address.isEmpty(); a = a->ifa_next)
++        if (a->ifa_addr && a->ifa_addr->sa_family == AF_INET && (a->ifa_flags & IFF_UP) && QByteArray(a->ifa_name).startsWith("wlan")
++            && inet_ntop(AF_INET, &reinterpret_cast<struct sockaddr_in *>(a->ifa_addr)->sin_addr, text, sizeof(text)))
++            address = text;
++    freeifaddrs(all);
++    return address;
++}
++
++void SshBackend::load()
++{
++    QDBusConnection::systemBus().connect(SSH, SSH_PATH, DBUS_PROPERTIES_IFACE, "PropertiesChanged", this,
++                                         SLOT(propertiesChanged(QString, QVariantMap, QStringList)));
++    get([] {});
++}
++
++void SshBackend::unload()
++{
++    QDBusConnection::systemBus().disconnect(SSH, SSH_PATH, DBUS_PROPERTIES_IFACE, "PropertiesChanged", this,
++                                            SLOT(propertiesChanged(QString, QVariantMap, QStringList)));
++    mKeys.clear();
++}
++
++void SshBackend::propertiesChanged(const QString &, const QVariantMap &, const QStringList &)
++{
++    if (isRunning())
++        get([] {});
++}
++
++void SshBackend::get(std::function<void()> then)
++{
++    call(method(SSH, SSH_PATH, DBUS_PROPERTIES_IFACE, "GetAll", { SSH }), [this, then](const QDBusMessage &reply) {
++        if (!failed(reply) && !reply.arguments().isEmpty())
++            take(qdbus_cast<QVariantMap>(reply.arguments().first()));
++        then();
++    });
++}
++
++void SshBackend::take(const QVariantMap &all)
++{
++    QList<SettingsItem> keys;
++    const QDBusArgument argument = all["Keys"].value<QDBusArgument>();
++
++    argument.beginArray();
++    while (!argument.atEnd()) {
++        QString account, fingerprint, type, name;
++        bool fixed = false;
++
++        argument.beginStructure();
++        argument >> account >> fingerprint >> type >> name >> fixed;
++        argument.endStructure();
++        QVariantMap more { { "account", account }, { "detail", QString(type + ' ' + fingerprint) } };
++        if (fixed)
++            more["fixed"] = true;
++        keys << SettingsItem { account + '/' + fingerprint, name.isEmpty() ? type : name, more };
++    }
++    argument.endArray();
++    const bool other = keys.size() != mKeys.size()
++        || !std::equal(keys.begin(), keys.end(), mKeys.begin(), [](const SettingsItem &a, const SettingsItem &b) {
++               return a.id == b.id && a.label == b.label && a.more == b.more;
++           });
++    mKeys = keys;
++
++    put("ssh.enabled", all["Enabled"].toBool());
++    put("ssh.password", all["PasswordLogin"].toBool());
++    put("ssh.password_set", all["PasswordSet"].toBool());
++    put("ssh.sessions", QString::number(all["Sessions"].toUInt()));
++    put("ssh.hostkey", all["HostKey"].toString());
++    put("ssh.address", wlanAddress());
++    for (const char *key : { "ssh.set_password", "ssh.remove_password", "ssh.add", "ssh.remove" })
++        put(key, QVariant());
++    if (other && isReady())
++        emit itemsChanged("sshkeys");
++}
++
++bool SshBackend::items(const QString &list, QList<SettingsItem> *items)
++{
++    if (list == "sshkeys")
++        *items = mKeys;
++    else if (list == "sshaccounts")
++        *items = { { "root", "root", {} }, { "ceres", "ceres", {} } };
++    else
++        return false;
++    return true;
++}
++
++void SshBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    const QVariantMap arguments = value.toMap();
++    QDBusMessage message;
++    QString what, detail;
++
++    if (key == "ssh.enabled") {
++        message = method(SSH, SSH_PATH, SSH, "SetEnabled", { value });
++        //% "SSH switched on"
++        what = value.toBool() ? qtTrId("id-ssh-on")
++                              //% "SSH switched off"
++                              : qtTrId("id-ssh-off");
++    } else if (key == "ssh.password") {
++        message = method(SSH, SSH_PATH, SSH, "SetPasswordLogin", { value });
++        //% "SSH password login off"
++        what = qtTrId("id-ssh-login-off");
++    } else if (key == "ssh.set_password") {
++        if (arguments["pass"] != arguments["again"])
++            return done("bad_value", "the passwords differ");
++        message = method(SSH, SSH_PATH, SSH, "SetPassword", { arguments["pass"] });
++        //% "SSH password set"
++        what = qtTrId("id-ssh-password-set");
++    } else if (key == "ssh.remove_password") {
++        message = method(SSH, SSH_PATH, SSH, "RemovePassword");
++        //% "SSH password removed"
++        what = qtTrId("id-ssh-password-removed");
++    } else if (key == "ssh.add") {
++        message = method(SSH, SSH_PATH, SSH, "AddKey", { arguments["account"], arguments["key"], arguments.value("name", QString()) });
++        //% "SSH key added"
++        what = qtTrId("id-ssh-key-added");
++    } else {
++        const QString id = arguments["id"].toString();
++
++        message = method(SSH, SSH_PATH, SSH, "RemoveKey", { id.section('/', 0, 0), id.section('/', 1) });
++        detail = id;
++        for (const SettingsItem &item : std::as_const(mKeys))
++            if (item.id == id)
++                detail = item.label + ", " + id;
++        //% "SSH key removed"
++        what = qtTrId("id-ssh-key-removed");
++    }
++    auto open = std::make_shared<bool>(true);
++    const auto finish = [done, open](const QString &code) {
++        if (std::exchange(*open, false))
++            done(code, QString());
++    };
++    // Not behind get(): a service that is busy would not answer that either
++    QTimer::singleShot(SSH_ANSWER_MS, this, [finish] { finish("unavailable"); });
++
++    // Not call(): a phone that is gone before the answer, or an answer that is late, shall not get around the notification
++    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(message, SSH_TIMEOUT_MS), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [=, this](QDBusPendingCallWatcher *finished) {
++        const QDBusMessage reply = finished->reply();
++
++        finished->deleteLater();
++        if (!failed(reply) && key == "ssh.password" && value.toBool())
++            notifyLogin();
++        else if (!failed(reply))
++            notify(what, key == "ssh.add" ? arguments["account"].toString() + '/' + reply.arguments().value(0).toString() : detail);
++        else if (!refused(reply))
++            //% "SSH: the phone may have changed something"
++            notify(qtTrId("id-ssh-unknown"), QString());
++        // What is there now is the answer, also after a call that did a part of it
++        const QString code = codeOf(reply);
++        if (isRunning())
++            get([finish, code] { finish(code); });
++        else
++            finish(code);
++    });
++}
++
++// Known to have done nothing
++bool SshBackend::refused(const QDBusMessage &reply)
++{
++    static const QStringList others = { "org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.AccessDenied" };
++
++    return codes().contains(reply.errorName()) || others.contains(reply.errorName());
++}
++
++const QHash<QString, QString> &SshBackend::codes()
++{
++    static const QHash<QString, QString> codes = {
++        { SSH ".Error.BadKey", "bad_key" }, { SSH ".Error.WeakKey", "weak_key" }, { SSH ".Error.PrivateKey", "private_key" },
++        { SSH ".Error.Exists", "exists" }, { SSH ".Error.Full", "full" }, { SSH ".Error.Fixed", "read_only" },
++        { SSH ".Error.NotFound", "not_found" }, { SSH ".Error.BadPassword", "bad_value" },
++    };
++    return codes;
++}
++
++// No message of the service goes to the phone: it has nothing to say that the code does not
++QString SshBackend::codeOf(const QDBusMessage &reply)
++{
++    QString code;
++
++    if (failed(reply))
++        answer(reply, [&code](const QString &general, const QString &) { code = general; });
++    return codes().value(reply.errorName(), code);
++}
++
++// Whether there is a password is asked now: what was known may be from before another call
++void SshBackend::notifyLogin()
++{
++    auto *watcher = new QDBusPendingCallWatcher(
++        QDBusConnection::systemBus().asyncCall(getProperty(SSH, SSH_PATH, SSH, "PasswordSet"), SSH_TIMEOUT_MS), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [](QDBusPendingCallWatcher *finished) {
++        finished->deleteLater();
++        //% "SSH password login on"
++        notify(variant(finished->reply()).toBool() ? qtTrId("id-ssh-login-on")
++            //% "SSH password login on, without a password"
++            : qtTrId("id-ssh-login-open"), QString());
++    });
++}
++
++// What a phone changed here is seen on the watch
++void SshBackend::notify(const QString &what, QString detail)
++{
++    // Names of keys are not markup
++    detail.remove('<').remove('>');
++    const QVariantMap hints { { "x-nemo-preview-summary", what }, { "x-nemo-preview-body", detail }, { "urgency", 1 } };
++
++    QDBusConnection::sessionBus().asyncCall(method(NOTIFICATIONS_SERVICE_NAME, NOTIFICATIONS_PATH_BASE, NOTIFICATIONS_MAIN_IFACE, "Notify",
++        { QString("SSH"), 0u, QString("ios-key-outline"), what, detail, QStringList(), hints, -1 }));
++}
 diff --git a/src/settingssystem.cpp b/src/settingssystem.cpp
 new file mode 100644
 index 0000000..8c03ba0
@@ -2891,10 +3290,10 @@ index 0000000..8c03ba0
 +}
 diff --git a/src/settingstable.cpp b/src/settingstable.cpp
 new file mode 100644
-index 0000000..286bb89
+index 0000000..ebf4d1b
 --- /dev/null
 +++ b/src/settingstable.cpp
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,230 @@
 +/*
 + * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
 + *
@@ -2998,6 +3397,12 @@ index 0000000..286bb89
 +    return f;
 +}
 +
++static SettingsField confirmed(SettingsField f)
++{
++    f.confirm = true;
++    return f;
++}
++
 +static QList<SettingsPage> makeTable()
 +{
 +    const SettingsArgument network = { "id", "item", "Network", "networks" };
@@ -3075,6 +3480,18 @@ index 0000000..286bb89
 +        } },
 +        { "usb", "USB", {
 +            choice("usb.mode", "Mode", { { "charging_only", "Charging only" }, { "developer_mode", "SSH" }, { "adb_mode", "ADB" } }),
++        } },
++        { "ssh", "SSH", {
++            confirmed(toggle("ssh.enabled", "SSH", true)),
++            confirmed(toggle("ssh.password", "Password login", false, "ssh.enabled")),
++            shown("ssh.password_set", "Password set", SettingsField::Bool),
++            action("ssh.set_password", "Set password", { { "pass", "secret", "Password", QString(), 8, 64 },
++                                                         { "again", "secret", "Repeat the password", QString(), 8, 64 } }),
++            action("ssh.remove_password", "Remove password", {}, true),
++            action("ssh.add", "Add key", { { "account", "item", "Account", "sshaccounts" }, { "key", "text", "Public key", QString(), 1, 1024 },
++                                           { "name", "text", "Name", QString(), 0, 64, true } }),
++            action("ssh.remove", "Remove key", { { "id", "item", "Key", "sshkeys" } }, true),
++            shown("ssh.hostkey", "Host key"), shown("ssh.address", "Address"), shown("ssh.sessions", "Open connections"),
 +        } },
 +        { "power", "Power", {
 +            action("power.reboot", "Reboot", {}, true),
@@ -4067,6 +4484,3 @@ index 0000000..ce70490
 +}
 +#endif
 +#endif
--- 
-2.56.1
-

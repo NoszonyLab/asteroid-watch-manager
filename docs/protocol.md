@@ -1,6 +1,6 @@
 # Watch manager protocol
 
-Version 1.0. Between AsteroidOS Sync (the phone) and two services on the watch:
+Version 1.1. Between AsteroidOS Sync (the phone) and two services on the watch:
 
 | Service | Process | UUID |
 |---|---|---|
@@ -85,6 +85,8 @@ Unknown keys are ignored.
 | `read_only` | the field cannot be set | `key` |
 | `unavailable` | the watch does not have what is behind it, or it does not answer | `key` |
 | `failed` | what is behind it refused | `key` |
+| `bad_key`, `weak_key`, `private_key` | not one public key without options; a type or a length that is not taken; a private one | `key` |
+| `exists`, `full` | in the list already; no room in the list | `key` |
 | `not_found` | item, transfer, file, package or job | |
 | `too_large` | file or preview | `max` |
 | `no_space` | | `need`, `free` (bytes) |
@@ -165,7 +167,7 @@ Switching off the last toggle of the fixed row or one of the last two of the sli
 
 `{"key": text, "value": any}`: a value changed, by the watch or by SET. At most one per key in 200 ms, the last value counts.
 `{"list": text}`: the items of a list changed. `{"schema": true}`: ask for SCHEMA again.
-Only keys the phone has from SCHEMA. `time.now`, `date.now` and `about.uptime` are as of SCHEMA and send no CHANGED.
+Only keys the phone has from SCHEMA. `ssh.address`, `ssh.hostkey` and `ssh.sessions` are as of the last SCHEMA. `time.now`, `date.now` and `about.uptime` are as of SCHEMA and send no CHANGED.
 
 ### ITEMS `0x04` → `0x84`
 
@@ -176,6 +178,8 @@ Only keys the phone has from SCHEMA. `time.now`, `date.now` and `about.uptime` a
 | `faces` | `id`, `label`, `preview` (bool) |
 | `wallpapers` | `id`, `label`, `preview` (bool), `user` (bool) |
 | `zones` | `id` (`Europe/Warsaw`), `label` |
+| `sshaccounts` | `id`, `label`: the accounts that have keys |
+| `sshkeys` | `id`, `label`, `account`, `detail` (type, length and SHA-256 fingerprint), `fixed` (bool): `true` when it cannot be removed |
 | `networks` | `id`, `label`, `state` (`connected`, `saved`, `available`), `strength` (0-100), `secure` (bool), `autoconnect` (bool) |
 
 Ids of `wallpapers` are `system/<file>` and `user/<file>`. To the phone ids are opaque; they are at most 128 bytes. Asking for `networks` from the start also starts a scan, at most every 20 s; the end of it comes as CHANGED.
@@ -204,12 +208,23 @@ The phone asks for one preview at a time.
 | `bluetooth` | `bluetooth.powered` bool ro, `bluetooth.connected` bool ro |
 | `wifi` | `wifi.powered` bool, `wifi.network` text ro, `wifi.connect` action `id`, `pass` (opt), `wifi.disconnect` action, `wifi.forget` action `id`, `wifi.autoconnect` action `id`, `on`, `wifi.hidden` action `ssid`, `pass` (opt) |
 | `usb` | `usb.mode` enum (`charging_only`, `developer_mode`, `adb_mode`) |
+| `ssh` | `ssh.enabled` bool `confirm`, `ssh.password` bool `confirm`, `ssh.password_set` bool ro, `ssh.set_password` action `pass`, `again`, `ssh.remove_password` action `confirm`, `ssh.add` action `account`, `key`, `name` (opt), `ssh.remove` action `id` `confirm`, `ssh.hostkey` text ro, `ssh.address` text ro, `ssh.sessions` text ro |
 | `power` | `power.reboot`, `power.off`, `power.bootloader`: actions with `confirm` |
 | `about` | `about.build`, `about.codename`, `about.hostname`, `about.os`, `about.version`, `about.serial`, `about.kernel`, `about.qt`, `about.screen`, `about.uptime`: text ro |
 
 `<toggle>`: `lockButton`, `settingsButton`, `brightnessToggle`, `bluetoothToggle`, `hapticsToggle`, `wifiToggle`, `soundToggle`, `cinemaToggle`, `aodToggle`,
 `powerOffToggle`, `rebootToggle`, `musicButton`, `flashlightButton`; the same are the options of both orders.
 A page or a field the watch does not have, or that has nothing behind it now, is left out. Other keys than in SCHEMA do not exist: the phone never gives a path, a `dconf` key or a command.
+
+### SSH
+
+- `ssh.enabled` off ends the open connections, `ssh.sessions` of them. A command without a terminal goes on by itself.
+- `ssh.password` is login with the password of the user of the watch. With `ssh.password_set` `false` it is login without a password,
+  for everybody who reaches the watch, and that user can become root: the phone says so before it sends it. Keys go on working, root has no password login.
+- `ssh.remove_password` switches `ssh.password` off.
+- `pass` is 8 to 64 printable ASCII characters without a blank at either end. Secrets come in SET only: no reply, event or list has them.
+- `key` is one line of a public key, the type first. A phone does not send a private one.
+- The watch shows a notification for every change that comes from a phone.
 
 ## Files
 
@@ -322,6 +337,7 @@ Anything else raises the major version, the number in HELLO. Changes are agreed 
 
 - 1.0: first version.
 - 1.0, clarified: END can be repeated, `job` of `busy`, ids of wallpapers, `min` of `order`, what SET of one key does to others, keys without CHANGED, ABORT of a transfer that is gone, scans, two phones, what INSTALL checks when.
+- 1.1: page `ssh`, lists `sshaccounts` and `sshkeys`, codes `bad_key`, `weak_key`, `private_key`, `exists`, `full`.
 
 ## Test vectors
 

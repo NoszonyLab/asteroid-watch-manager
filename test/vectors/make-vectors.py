@@ -98,6 +98,12 @@ MESSAGES = [
     ("settings", "to_watch", "preview", 0x05, 9, {"list": "faces", "id": "000-default-digital"}),
     ("settings", "to_phone", "preview reply", 0x85, 9, {"id": "000-default-digital", "mime": "image/webp",
                                                          "data": bytes(i * 7 & 255 for i in range(4770))}),
+    ("settings", "to_phone", "items reply, sshkeys", 0x84, 10, {"items": [
+        {"id": "root/SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU", "label": "me@here", "account": "root",
+         "detail": "ssh-ed25519 256 SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU", "fixed": True}], "more": False}),
+    ("settings", "to_watch", "set password", 0x03, 11, {"key": "ssh.set_password", "value": {"pass": "correct horse", "again": "correct horse"}}),
+    ("settings", "to_phone", "set password reply", 0x83, 11, {"key": "ssh.set_password", "value": None}),
+    ("settings", "to_phone", "weak key", 0xFF, 12, {"code": "weak_key", "key": "ssh.add"}),
     ("files", "to_watch", "hello", 0x01, 1, {"v": 1}),
     ("files", "to_phone", "hello reply with a result", 0x81, 1, {
         "v": 1, "max_package": 64 << 20, "max_wallpaper": 8 << 20, "free": 171 * 10 ** 6,
@@ -181,7 +187,7 @@ def streams():
 
 
 def main():
-    out = {"version": "1.0", "messages": [], "bodies_ok": [], "bodies_bad": [], "streams": [], "data": []}
+    out = {"version": "1.1", "messages": [], "bodies_ok": [], "bodies_bad": [], "streams": [], "data": []}
     for service, direction, name, kind, ident, body in MESSAGES:
         data = message(kind, ident, cbor(body))
         for mtu in (23, 517) if len(data) < 600 else (517,):

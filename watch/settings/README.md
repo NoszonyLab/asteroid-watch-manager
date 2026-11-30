@@ -16,6 +16,7 @@ A patch for `asteroid-btsyncd` that adds the settings service of [`docs/protocol
 | `LanguageBackend` | `org.nemomobile.lipstick`, `org.freedesktop.locale1` |
 | `ConnmanBackend` | connman; an agent only while it connects |
 | `UsbBackend` | `com.meego.usb_moded` |
+| `SshBackend` | `org.asteroidos.Ssh1`, of [meta-fresh](https://github.com/NoszonyLab/meta-fresh) |
 | `PowerBackend` | `org.freedesktop.login1` |
 | `BluetoothBackend`, `AboutBackend` | BlueZ, files; read only |
 

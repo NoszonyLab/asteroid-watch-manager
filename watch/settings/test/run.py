@@ -112,6 +112,8 @@ class Watch:
         self.lipstick = make("lipstick", stubs.Lipstick)
         self.login = make("login", stubs.Login)
         self.usb = make("usb", stubs.Usb)
+        self.ssh = make("ssh", stubs.Ssh)
+        self.notifications = stubs.Notifications(bus("DBUS_SESSION_BUS_ADDRESS"))
         self.connman = make("connman", stubs.Connman)
         self.systemd = stubs.Systemd(bus("DBUS_SESSION_BUS_ADDRESS"))
         self.pulse = None
@@ -312,7 +314,7 @@ def test_schema(watch, phone):
     phone.hello()
     pages = phone.schema()
     assert [p["id"] for p in pages] == ("display nightstand quickpanel sound wallpaper face launcher time date units language timezone "
-                                        "bluetooth wifi usb power about").split()
+                                        "bluetooth wifi usb ssh power about").split()
     for field in phone.fields.values():
         for key in field:
             assert key in "key type label value def ro avail if confirm min max step unit options list args".split(), field
@@ -328,7 +330,7 @@ def test_schema(watch, phone):
         elif kind == "item":
             assert isinstance(value, str) and field["list"] in ("faces", "wallpapers", "zones"), field
         elif kind == "text":
-            assert isinstance(value, str) and field["ro"] and (value or field["key"] == "wifi.network"), field
+            assert isinstance(value, str) and field["ro"] and (value or field["key"] in ("wifi.network", "ssh.address")), field
         else:
             assert kind == "action" and value is None and isinstance(field["args"], list), field
         if "if" in field:
@@ -657,6 +659,116 @@ def test_usb(watch, phone):
     assert phone.changed("usb.mode", "charging_only")
     watch.usb.outside("mtp_mode")
     assert phone.changed("usb.mode", None)
+
+
+def test_ssh(watch, phone):
+    ssh, seen = watch.ssh, watch.notifications.calls
+    phone.hello()
+    phone.schema()
+    f = phone.fields
+    assert f["ssh.enabled"]["value"] is True and f["ssh.password"]["value"] is False and f["ssh.password_set"]["value"] is False
+    assert f["ssh.enabled"]["confirm"] and f["ssh.password"]["confirm"] and f["ssh.remove_password"]["confirm"] and f["ssh.remove"]["confirm"]
+    assert f["ssh.sessions"]["value"] == "2" and f["ssh.hostkey"]["value"] == "SHA256:host" and f["ssh.password"]["if"] == "ssh.enabled"
+    assert [(a["key"], a["type"], a.get("min"), a.get("max")) for a in f["ssh.set_password"]["args"]] == [("pass", "secret", 8, 64), ("again", "secret", 8, 64)]
+    assert phone.ask(ITEMS, {"list": "sshaccounts"}) == {"items": [{"id": "root", "label": "root"}, {"id": "ceres", "label": "ceres"}], "more": False}
+    fixed = {"id": "root/SHA256:fixed", "label": "service", "account": "root", "detail": "ssh-rsa 3072 SHA256:fixed", "fixed": True}
+    assert phone.ask(ITEMS, {"list": "sshkeys"}) == {"items": [fixed], "more": False}
+    # The switches
+    for key, method in (("ssh.password", "SetPasswordLogin"), ("ssh.enabled", "SetEnabled")):
+        for on in (True, False, True):
+            assert phone.set(key, on) == {"key": key, "value": on}, key
+            assert ssh.calls[-1] == (method, on)
+    assert until(lambda: len(seen) == 6) and [s[1] for s in seen[:2]] == ["id-ssh-login-open", "id-ssh-login-off"]
+    ssh.change(PasswordLogin=dbus.Boolean(False))
+    assert phone.changed("ssh.password", False)
+    # The password
+    for value, code in (({"pass": "longenough", "again": "another-one"}, "bad_value"), ({"pass": "short", "again": "short"}, "bad_value"),
+                        ({"pass": "x" * 65, "again": "x" * 65}, "bad_value"), ({"pass": "longenough"}, "bad_value"),
+                        ({"pass": "bad-for-the-helper", "again": "bad-for-the-helper"}, "bad_value"), (None, "bad_value")):
+        failed(phone.set("ssh.set_password", value), code)
+    assert [c for c in ssh.calls if c[0] == "SetPassword"] == [("SetPassword", "bad-for-the-helper")]
+    phone.messages.clear()
+    assert phone.set("ssh.set_password", {"pass": "s3cret-Password", "again": "s3cret-Password"}) == {"key": "ssh.set_password", "value": None}
+    assert phone.changed("ssh.password_set", True)
+    assert phone.set("ssh.password", True)["value"] is True and until(lambda: seen[-1][1] == "id-ssh-login-on")
+    assert "s3cret-Password" not in repr(phone.messages) and "s3cret-Password" not in repr(seen)
+    assert "s3cret-Password" not in repr(phone.schema())
+    assert "s3cret-Password" not in (tmp / "btsyncd.log").read_text(errors="replace")
+    assert phone.set("ssh.remove_password", None)["value"] is None and phone.changed("ssh.password_set", False)
+    # Two at once: it is said what is, not what was
+    phone.set("ssh.password", False)
+    ssh.properties["PasswordSet"] = dbus.Boolean(True)
+    phone.schema()
+    phone.send(SET, {"key": "ssh.remove_password", "value": None})
+    phone.send(SET, {"key": "ssh.password", "value": True})
+    assert until(lambda: [s[1] for s in seen[-2:]] == ["id-ssh-password-removed", "id-ssh-login-open"]), seen[-3:]
+    settle(0.5)
+    phone.set("ssh.password", False)
+    # Keys
+    for line, code in (("BadKey", "bad_key"), ("WeakKey", "weak_key"), ("PrivateKey", "private_key"), ("Exists", "exists"), ("Full", "full")):
+        answer = phone.set("ssh.add", {"account": "root", "key": line})
+        failed(answer, code)
+        assert "secret" not in repr(answer)
+    failed(phone.set("ssh.add", {"account": "daemon", "key": "ssh-ed25519 AAAA"}), "not_found")
+    failed(phone.set("ssh.add", {"account": "root", "key": "x" * 1025}), "bad_value")
+    failed(phone.set("ssh.add", {"account": "root", "key": ""}), "bad_value")
+    count = len(seen)
+    phone.events()
+    assert phone.set("ssh.add", {"account": "ceres", "key": "ssh-ed25519 AAAA x", "name": "PC"})["value"] is None
+    assert ssh.calls[-1] == ("AddKey", "ceres", "ssh-ed25519 AAAA x", "PC")
+    assert until(lambda: len(seen) == count + 1) and seen[-1][1:] == ("id-ssh-key-added", "ceres/SHA256:new")
+    assert {"list": "sshkeys"} in phone.events(0.5)
+    new = {"id": "ceres/SHA256:new", "label": "PC", "account": "ceres", "detail": "ssh-ed25519 256 SHA256:new"}
+    assert phone.ask(ITEMS, {"list": "sshkeys"})["items"] == [fixed, new]
+    failed(phone.set("ssh.remove", {"id": "root/SHA256:fixed"}), "read_only")
+    failed(phone.set("ssh.remove", {"id": "ceres/SHA256:none"}), "not_found")
+    assert phone.set("ssh.remove", {"id": "ceres/SHA256:new"})["value"] is None
+    assert until(lambda: seen[-1][1:] == ("id-ssh-key-removed", "PC, ceres/SHA256:new"))
+    assert phone.ask(ITEMS, {"list": "sshkeys"})["items"] == [fixed]
+    failed(phone.set("ssh.password_set", True), "read_only")
+    # A name is not markup
+    ssh.change(Keys=ssh.keys([("root", "SHA256:m", "ssh-ed25519 256", "<img src=x>", False)]))
+    assert until(lambda: phone.ask(ITEMS, {"list": "sshkeys"})["items"][0]["label"] == "<img src=x>")
+    assert phone.set("ssh.remove", {"id": "root/SHA256:m"})["value"] is None
+    assert until(lambda: seen[-1][1:] == ("id-ssh-key-removed", "img src=x, root/SHA256:m"))
+    # Connections come without a signal, and are there with the next SCHEMA
+    ssh.properties["Sessions"] = dbus.UInt32(7)
+    phone.schema()
+    assert phone.fields["ssh.sessions"]["value"] == "7"
+    # What failed may have done a part of it; what was refused has not
+    count = len(seen)
+    failed(phone.set("ssh.add", {"account": "root", "key": "WeakKey"}), "weak_key")
+    ssh.fail["half"] = None
+    answer = phone.set("ssh.password", True)
+    failed(answer, "failed")
+    assert "secret" not in repr(answer) and until(lambda: len(seen) == count + 1) and seen[-1][1] == "id-ssh-unknown"
+    settle(0.3)
+    assert len(seen) == count + 1
+
+
+def test_ssh_phone_gone(watch, phone):
+    phone.hello()
+    phone.schema()
+    watch.ssh.delay = 800
+    phone.send(SET, {"key": "ssh.enabled", "value": False})
+    assert until(lambda: ("SetEnabled", False) in watch.ssh.calls)
+    phone.notify(False)
+    assert until(lambda: watch.notifications.calls == [("Notify", "id-ssh-off", "")], 3)
+    # It is not answered to the next session
+    phone.notify(True)
+    phone.hello()
+    settle(1)
+    assert phone.ask(ITEMS, {"list": "sshkeys"})["items"]
+
+
+def test_ssh_late(watch, phone):
+    phone.hello()
+    phone.schema()
+    watch.ssh.delay = 9800
+    started = time.monotonic()
+    failed(phone.set("ssh.enabled", False, 15), "unavailable")
+    assert 8 < time.monotonic() - started < 9.5 and watch.notifications.calls == []
+    assert until(lambda: watch.notifications.calls == [("Notify", "id-ssh-off", "")], 3)
 
 
 def test_power(watch, phone):
