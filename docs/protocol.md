@@ -96,7 +96,6 @@ Unknown keys are ignored.
 | `missing_dependency` | | `names` (array of text) |
 | `has_dependants` | | `names` (array of text) |
 | `not_removable` | | |
-| `already_installed` | this version is installed | `version` |
 | `opkg` | opkg failed | `exit` (int), `log` (text, last 1024 bytes) |
 | `interrupted` | the watch restarted during the job | |
 | `io` | reading or writing on the watch | |
@@ -280,7 +279,8 @@ Packages with a `.desktop` file, sorted by `name`; `after` is the last name the 
 
 `{"sha256": bytes(32)}` of a file after END → `{"job": int}`
 
-Before it: is it a package, architecture, free space, battery. These come as ERROR.
+Before it: is it a package, architecture, free space, battery, dependencies. These come as ERROR. What shows only in the stage `check`, like the space of the unpacked
+files, comes as `error` of RESULT (`no_space`, `bad_file`). INSTALL of the installed version installs it again.
 
 ### REMOVE `0x22` → `0xA2`
 
@@ -321,7 +321,7 @@ A phone and a watch of different minor versions work together: new keys, codes, 
 Anything else raises the major version, the number in HELLO. Changes are agreed with the users of this file and listed here.
 
 - 1.0: first version.
-- 1.0, clarified: END can be repeated, `job` of `busy`, `already_installed`, ids of wallpapers, `min` of `order`, what SET of one key does to others, keys without CHANGED, ABORT of a transfer that is gone, scans, two phones.
+- 1.0, clarified: END can be repeated, `job` of `busy`, ids of wallpapers, `min` of `order`, what SET of one key does to others, keys without CHANGED, ABORT of a transfer that is gone, scans, two phones, what INSTALL checks when.
 
 ## Test vectors
 
