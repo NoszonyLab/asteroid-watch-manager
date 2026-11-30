@@ -20,7 +20,7 @@ Integers outside CBOR are little endian.
 | `00003003-0000-0000-0000-00A57E401D05` | file data | `write-without-response`, `encrypt-authenticated-write` |
 
 - Requests are written with response, file data without. Every value is at most `min(MTU - 3, 512)` bytes.
-  Long (prepared) writes and a write offset other than 0 are refused.
+  A write with an offset other than 0 is refused. A phone does not use long (prepared) writes: BlueZ hands them on as one value.
 - The watch takes the MTU from the options of `WriteValue` (23 if it is missing).
 - Reading a response characteristic gives an empty value; responses come only as notifications.
 - A phone that does not find a service hides what depends on it.
@@ -118,6 +118,8 @@ A phone treats a code it does not know as `failed`.
 - The session ends on disconnect and when notifications are switched off.
 - The watch serves one phone. Writes from another connected one are refused with `org.bluez.Error.NotPermitted`, unless the first one has written nothing
   for 30 s and has no transfer running.
+- BlueZ sends a notification to every subscribed phone and tells the watch only when the last one unsubscribes. A phone drops what
+  it did not ask for, and a phone that is not served switches notifications off.
 
 ## Settings
 
@@ -144,7 +146,7 @@ A phone treats a code it does not know as `failed`.
 | `bool` | bool | |
 | `int` | int | `min`, `max`, `step`, `unit` (`%`, `s` or none) |
 | `enum` | text, id of an option | `options`: `[{"id": text, "label": text}]` |
-| `order` | array of option ids, none twice | `options`, `max` (count) |
+| `order` | array of option ids, none twice | `options`, `min`, `max` (count) |
 | `text` | text, only with `ro` | |
 | `item` | text, id of an item | `list` (see ITEMS) |
 | `action` | map with the arguments | `args`: array of fields with `key`, `type` (also `text`, `secret`), `label`, `min`, `max`, `list`, `opt` (bool) |
@@ -155,11 +157,16 @@ In `args`, `min` and `max` of `text` and `secret` are lengths in bytes of UTF-8.
 
 `{"key": text, "value": any}` → `{"key": text, "value": any}`: the value now in effect, `null` for an action.
 The reply comes when what is behind it has taken the value. An action that ends the connection (restart) is answered before it starts.
+`language.locale` applies at once; whether it survives a restart is up to the watch, so a phone does not promise it.
+`wifi.connect` and `wifi.hidden` are answered after 8 s at the latest, when connman may still be trying; `wifi.network` tells the rest.
+SET of one key can change others: `quickpanel.fixed` and `quickpanel.slider`, `sound.volume` and `sound.mute`. They come as CHANGED.
+Switching off the last toggle of the fixed row or one of the last two of the sliding row gives `failed`, as on the watch.
 
 ### CHANGED `0x40`
 
 `{"key": text, "value": any}`: a value changed, by the watch or by SET. At most one per key in 200 ms, the last value counts.
 `{"list": text}`: the items of a list changed. `{"schema": true}`: ask for SCHEMA again.
+Only keys the phone has from SCHEMA. `time.now`, `date.now` and `about.uptime` are as of SCHEMA and send no CHANGED.
 
 ### ITEMS `0x04` → `0x84`
 
@@ -172,7 +179,7 @@ The reply comes when what is behind it has taken the value. An action that ends 
 | `zones` | `id` (`Europe/Warsaw`), `label` |
 | `networks` | `id`, `label`, `state` (`connected`, `saved`, `available`), `strength` (0-100), `secure` (bool), `autoconnect` (bool) |
 
-Ids of `wallpapers` are `system/<file>` and `user/<file>`. To the phone ids are opaque; they are at most 128 bytes. Asking for `networks` from the start also starts a scan; the end of it comes as CHANGED.
+Ids of `wallpapers` are `system/<file>` and `user/<file>`. To the phone ids are opaque; they are at most 128 bytes. Asking for `networks` from the start also starts a scan, at most every 20 s; the end of it comes as CHANGED.
 
 ### PREVIEW `0x05` → `0x85`
 
@@ -252,7 +259,7 @@ after 5 such attempts in a row without progress it gives up the transfer.
 
 ### ABORT `0x13` → `0x93`
 
-`{"transfer": int}` → `{}`. Deletes the file.
+`{"transfer": int}` → `{}`, also for a transfer that is gone. Deletes the file.
 
 ### While a file is sent
 
@@ -314,7 +321,7 @@ A phone and a watch of different minor versions work together: new keys, codes, 
 Anything else raises the major version, the number in HELLO. Changes are agreed with the users of this file and listed here.
 
 - 1.0: first version.
-- 1.0, clarified: END can be repeated, `job` of `busy`, `already_installed`, ids of wallpapers.
+- 1.0, clarified: END can be repeated, `job` of `busy`, `already_installed`, ids of wallpapers, `min` of `order`, what SET of one key does to others, keys without CHANGED, ABORT of a transfer that is gone, scans, two phones.
 
 ## Test vectors
 

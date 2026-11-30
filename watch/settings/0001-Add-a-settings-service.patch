@@ -1,0 +1,4068 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakub Mendyka <jkmendyka@gmail.com>
+Date: Mon, 30 Nov 2026 16:32:40 +0100
+Subject: [PATCH] Add a settings service: settings, watchfaces and wallpapers
+ for the phone
+
+The phone asks for a schema, sets values and hears of changes, over a request
+and a response characteristic. What it can name is one closed table; what is
+behind it are the services asteroid-settings uses. Outside of a session nothing
+is watched.
+
+Upstream-Status: Pending
+---
+ src/CMakeLists.txt       |  19 +
+ src/application.cpp      |   2 +
+ src/settingsbackend.cpp  | 154 ++++++++
+ src/settingsbackend.h    | 101 +++++
+ src/settingsbackends.h   | 270 ++++++++++++++
+ src/settingsconnman.cpp  | 300 +++++++++++++++
+ src/settingsdconf.cpp    | 405 ++++++++++++++++++++
+ src/settingsfiles.cpp    | 151 ++++++++
+ src/settingslanguage.cpp |  99 +++++
+ src/settingsmce.cpp      | 112 ++++++
+ src/settingsservice.cpp  | 770 +++++++++++++++++++++++++++++++++++++++
+ src/settingsservice.h    | 134 +++++++
+ src/settingssystem.cpp   | 217 +++++++++++
+ src/settingstable.cpp    | 212 +++++++++++
+ src/settingstable.h      |  60 +++
+ src/settingstime.cpp     | 113 ++++++
+ src/settingsvolume.cpp   | 131 +++++++
+ src/wm_cbor.c            | 342 +++++++++++++++++
+ src/wm_cbor.h            |  71 ++++
+ src/wm_frame.c           | 114 ++++++
+ src/wm_frame.h           |  83 +++++
+ 21 files changed, 3860 insertions(+)
+ create mode 100644 src/settingsbackend.cpp
+ create mode 100644 src/settingsbackend.h
+ create mode 100644 src/settingsbackends.h
+ create mode 100644 src/settingsconnman.cpp
+ create mode 100644 src/settingsdconf.cpp
+ create mode 100644 src/settingsfiles.cpp
+ create mode 100644 src/settingslanguage.cpp
+ create mode 100644 src/settingsmce.cpp
+ create mode 100644 src/settingsservice.cpp
+ create mode 100644 src/settingsservice.h
+ create mode 100644 src/settingssystem.cpp
+ create mode 100644 src/settingstable.cpp
+ create mode 100644 src/settingstable.h
+ create mode 100644 src/settingstime.cpp
+ create mode 100644 src/settingsvolume.cpp
+ create mode 100644 src/wm_cbor.c
+ create mode 100644 src/wm_cbor.h
+ create mode 100644 src/wm_frame.c
+ create mode 100644 src/wm_frame.h
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 662aa0a..ac5c636 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -18,6 +18,19 @@ set(
+ 	ancs.cpp
+ 	ancs_notification.cpp
+ 	cts.cpp
++	settingsbackend.cpp
++	settingsfiles.cpp
++	settingsdconf.cpp
++	settingsmce.cpp
++	settingsvolume.cpp
++	settingstime.cpp
++	settingslanguage.cpp
++	settingsconnman.cpp
++	settingssystem.cpp
++	settingstable.cpp
++	settingsservice.cpp
++	wm_cbor.c
++	wm_frame.c
+ )
+ set(
+ 	HEADERS
+@@ -40,6 +53,12 @@ set(
+ 	ancs.h
+ 	ancs_notification.h
+ 	cts.h
++	settingsbackend.h
++	settingsbackends.h
++	settingstable.h
++	settingsservice.h
++	wm_cbor.h
++	wm_frame.h
+ )
+ 
+ add_executable(asteroid-btsyncd ${SRC} ${HEADERS})
+diff --git a/src/application.cpp b/src/application.cpp
+index e0a45e7..d190d9a 100644
+--- a/src/application.cpp
++++ b/src/application.cpp
+@@ -16,6 +16,7 @@
+  */
+ 
+ #include "application.h"
++#include "settingsservice.h"
+ #include "notificationservice.h"
+ #include "weatherservice.h"
+ #include "mediaservice.h"
+@@ -29,6 +30,7 @@ Application::Application(QDBusConnection bus, QObject *parent) : QObject(parent)
+ {
+     mPath = "/";
+ 
++    addService(new SettingsService(7, bus));
+     addService(new NotificationService(0, bus));
+     addService(new WeatherService(1, bus));
+     addService(new MediaService(2, bus));
+diff --git a/src/settingsbackend.cpp b/src/settingsbackend.cpp
+new file mode 100644
+index 0000000..540ad49
+--- /dev/null
++++ b/src/settingsbackend.cpp
+@@ -0,0 +1,154 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackend.h"
++
++#include <QDBusError>
++#include <QDBusPendingCallWatcher>
++#include <QDBusVariant>
++#include <QPointer>
++
++#include "common.h"
++
++// The phone waits 10 s for an answer. A service that starts only now may take longer than SCHEMA waits for it.
++#define READY_MS 4000
++#define LOAD_TIMEOUT_MS 20000
++#define CALL_TIMEOUT_MS 4000
++
++SettingsBackend::SettingsBackend(QObject *parent) : QObject(parent)
++{
++    mPatience.setSingleShot(true);
++    mPatience.setInterval(READY_MS);
++    connect(&mPatience, &QTimer::timeout, this, [this] {
++        mReady = true;
++        emit ready();
++    });
++}
++
++void SettingsBackend::start()
++{
++    stop();
++    mRunning = true;
++    mPatience.start();
++    begin();
++    load();
++    end();
++}
++
++void SettingsBackend::stop()
++{
++    if (!mRunning)
++        return;
++    mRun++;
++    mRunning = mReady = false;
++    mPatience.stop();
++    mPending = 0;
++    unload();
++    mValues.clear();
++}
++
++void SettingsBackend::end()
++{
++    if (--mPending == 0 && mRunning && !mReady) {
++        mPatience.stop();
++        mReady = true;
++        emit ready();
++    }
++}
++
++// A signal can still be on its way after stop()
++void SettingsBackend::put(const QString &key, const QVariant &value)
++{
++    const bool had = mValues.contains(key);
++
++    if (!mRunning || (had && mValues[key] == value && mValues[key].isValid() == value.isValid()))
++        return;
++    mValues[key] = value;
++    if (!mReady)
++        return;
++    if (had)
++        emit changed(key);
++    else
++        emit schemaChanged();
++}
++
++void SettingsBackend::drop(const QString &key)
++{
++    if (mValues.remove(key) && mReady)
++        emit schemaChanged();
++}
++
++void SettingsBackend::call(const QDBusMessage &message, Reply reply, QDBusConnection bus, int timeout)
++{
++    const unsigned run = mRun;
++    const bool loading = !mReady;
++    if (timeout == 0)
++        timeout = loading ? LOAD_TIMEOUT_MS : CALL_TIMEOUT_MS;
++    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message, timeout), this);
++
++    if (loading)
++        begin();
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, reply, run, loading](QDBusPendingCallWatcher *finished) {
++        finished->deleteLater();
++        if (run != mRun)
++            return;
++        reply(finished->reply());
++        if (loading && run == mRun)
++            end();
++    });
++}
++
++QDBusMessage SettingsBackend::method(const QString &service, const QString &path, const QString &interface, const QString &name,
++                                     const QVariantList &arguments)
++{
++    QDBusMessage message = QDBusMessage::createMethodCall(service, path, interface, name);
++    message.setArguments(arguments);
++    return message;
++}
++
++QDBusMessage SettingsBackend::getProperty(const QString &service, const QString &path, const QString &interface, const QString &name)
++{
++    return method(service, path, DBUS_PROPERTIES_IFACE, "Get", { interface, name });
++}
++
++QVariant SettingsBackend::variant(const QDBusMessage &reply)
++{
++    if (failed(reply) || reply.arguments().isEmpty())
++        return QVariant();
++    const QVariant first = reply.arguments().first();
++    return first.userType() == qMetaTypeId<QDBusVariant>() ? first.value<QDBusVariant>().variant() : first;
++}
++
++void SettingsBackend::answer(const QDBusMessage &reply, const SettingsDone &done)
++{
++    if (!failed(reply))
++        return done(QString(), QString());
++
++    const QDBusError error(reply);
++    switch (error.type()) {
++    case QDBusError::ServiceUnknown:
++    case QDBusError::NoReply:
++    case QDBusError::Timeout:
++    case QDBusError::TimedOut:
++    case QDBusError::Disconnected:
++    case QDBusError::UnknownObject:
++        done("unavailable", reply.errorName());
++        break;
++    default:
++        done("failed", reply.errorName() + ": " + reply.errorMessage());
++    }
++}
+diff --git a/src/settingsbackend.h b/src/settingsbackend.h
+new file mode 100644
+index 0000000..8bf51c6
+--- /dev/null
++++ b/src/settingsbackend.h
+@@ -0,0 +1,101 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SETTINGSBACKEND_H
++#define SETTINGSBACKEND_H
++
++#include <QDBusConnection>
++#include <QDBusMessage>
++#include <QHash>
++#include <QObject>
++#include <QSet>
++#include <QStringList>
++#include <QTimer>
++#include <QVariant>
++
++#include <functional>
++
++struct SettingsOption {
++    QString id, label;
++};
++
++struct SettingsItem {
++    QString id, label;
++    QVariantMap more;
++};
++
++// What became of a SET: an error code of the protocol, empty when it worked
++typedef std::function<void(QString code, QString message)> SettingsDone;
++
++/* One thing on the watch that keeps settings. Between start() and stop() it knows the values of its keys and follows
++ * their changes; a key it does not have now is not in values(). An action has a null value. */
++class SettingsBackend : public QObject
++{
++    Q_OBJECT
++public:
++    explicit SettingsBackend(QObject *parent = nullptr);
++
++    // Emits ready() once, also when there is nothing behind it. What answers later comes with schemaChanged().
++    void start();
++    void stop();
++    bool isReady() const { return mReady; }
++
++    const QHash<QString, QVariant> &values() const { return mValues; }
++    virtual QList<SettingsOption> options(const QString &) const { return {}; }
++    virtual void set(const QString &key, const QVariant &value, SettingsDone done) = 0;
++
++    // False: not one of its lists
++    virtual bool items(const QString &, QList<SettingsItem> *) { return false; }
++    virtual void itemsAsked(const QString &) {}
++
++signals:
++    void ready();
++    void changed(QString key);
++    void itemsChanged(QString list);
++    void schemaChanged();
++
++protected:
++    virtual void load() = 0;
++    virtual void unload() {}
++
++    // Around everything load() has to wait for
++    void begin() { mPending++; }
++    void end();
++
++    void put(const QString &key, const QVariant &value);
++    void drop(const QString &key);
++
++    typedef std::function<void(const QDBusMessage &reply)> Reply;
++    // A reply after stop() is not given. Before ready() it is waited for, for a while.
++    void call(const QDBusMessage &message, Reply reply, QDBusConnection bus = QDBusConnection::systemBus(), int timeout = 0);
++    static QDBusMessage method(const QString &service, const QString &path, const QString &interface, const QString &name,
++                               const QVariantList &arguments = {});
++    static QDBusMessage getProperty(const QString &service, const QString &path, const QString &interface, const QString &name);
++    static bool failed(const QDBusMessage &reply) { return reply.type() != QDBusMessage::ReplyMessage; }
++    static QVariant variant(const QDBusMessage &reply);
++    bool isRunning() const { return mRunning; }
++    static void answer(const QDBusMessage &reply, const SettingsDone &done);
++
++private:
++    QHash<QString, QVariant> mValues;
++    bool mRunning = false, mReady = false;
++    QTimer mPatience;
++    int mPending = 0;
++    unsigned mRun = 0;
++};
++
++#endif // SETTINGSBACKEND_H
+diff --git a/src/settingsbackends.h b/src/settingsbackends.h
+new file mode 100644
+index 0000000..514c36a
+--- /dev/null
++++ b/src/settingsbackends.h
+@@ -0,0 +1,270 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SETTINGSBACKENDS_H
++#define SETTINGSBACKENDS_H
++
++#include <QDBusArgument>
++#include <QDBusContext>
++#include <QDBusObjectPath>
++#include <QElapsedTimer>
++#include <QFileSystemWatcher>
++#include <QMap>
++#include <QTimer>
++
++#include "settingsbackend.h"
++
++class MDConfItem;
++
++// Of /etc/asteroid/machine.conf, as DeviceSpecs of qml-asteroid reads it
++bool machineHas(const QString &key, bool def);
++
++/* Watchfaces, wallpapers and launcher layouts, as files. An id is never made into a path, it is looked up. */
++class SettingsFiles
++{
++public:
++    struct File {
++        QString id, label, url, preview;
++        bool user;
++        bool operator==(const File &o) const { return id == o.id && url == o.url && preview == o.preview; }
++        bool operator!=(const File &o) const { return !(*this == o); }
++    };
++    static QList<File> faces();
++    static QList<File> wallpapers();
++    static QList<File> layouts();
++    static QString userPath();
++    static QStringList ids(const QList<File> &files);
++    static const int PreviewMax = 59000;
++};
++
++/* Watchfaces, wallpapers, launcher, quick panel, nightstand, units and what of the display is in dconf */
++class DconfBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    explicit DconfBackend(QObject *parent = nullptr);
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    QList<SettingsOption> options(const QString &key) const override;
++    bool items(const QString &list, QList<SettingsItem> *items) override;
++
++protected:
++    void load() override;
++    void unload() override;
++
++private:
++    QList<SettingsFiles::File> filesFor(const QString &key) const;
++    bool hasToggle(const QString &id) const;
++    QVariant stored(const QString &path) const;
++    void store(const QString &path, const QVariant &value);
++    QVariantMap toggles() const;
++    QVariantMap panelOptions() const;
++    QStringList row(const QString &path, const QString &key) const;
++    bool setToggle(const QString &id, bool on);
++    void setRow(const QString &key, const QStringList &ids);
++    void lowPower(const QString &key, bool on, SettingsDone done);
++    void update();
++    void watchFolders();
++
++    QHash<QString, MDConfItem *> mItems;
++    QFileSystemWatcher *mWatcher = nullptr;
++    QTimer mFolderTimer;
++    QList<SettingsFiles::File> mFaces, mWallpapers, mLayouts;
++    bool mWlan = false, mSpeaker = false, mBurnIn = true;
++};
++
++class MceBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void configChanged(const QDBusMessage &message);
++
++private:
++    void take(const QString &config, const QVariant &value);
++    bool mTiltAvailable = false;
++};
++
++class VolumeBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void stepsUpdated(uint count, uint current);
++
++private:
++    void connectTo(const QString &address);
++    void update();
++    void setPercent(int percent, SettingsDone done);
++    MDConfItem *mBeforeMute = nullptr;
++    uint mMax = 0, mStep = 0;
++};
++
++class TimeBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    bool items(const QString &list, QList<SettingsItem> *items) override;
++    void refreshClock();
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void propertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
++
++private:
++    QStringList mZones;
++};
++
++class LanguageBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    QList<SettingsOption> options(const QString &key) const override;
++
++protected:
++    void load() override;
++
++private:
++    QString match(const QString &locale) const;
++    QList<SettingsOption> mLanguages;
++};
++
++class BluetoothBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++
++protected:
++    void load() override;
++};
++
++/* Gives connman the password during one attempt to connect, and nothing else */
++class ConnmanAgent : public QObject, protected QDBusContext
++{
++    Q_OBJECT
++    Q_CLASSINFO("D-Bus Interface", "net.connman.Agent")
++public:
++    ConnmanAgent(const QString &service, const QVariantMap &answers, QObject *parent);
++    ~ConnmanAgent();
++    static const char *const Path;
++
++public slots:
++    void Release() {}
++    void ReportError(const QDBusObjectPath &service, const QString &error);
++    QVariantMap RequestInput(const QDBusObjectPath &service, const QVariantMap &fields);
++    void Cancel() {}
++
++private:
++    QString mService;
++    QVariantMap mAnswers;
++    bool mAsked = false;
++};
++
++class ConnmanBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    explicit ConnmanBackend(QObject *parent = nullptr);
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    bool items(const QString &list, QList<SettingsItem> *items) override;
++    void itemsAsked(const QString &list) override;
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void technologyChanged(const QString &name, const QDBusVariant &value);
++    void servicesChanged(const QDBusMessage &message);
++    void serviceChanged(const QString &name, const QDBusVariant &value);
++
++private:
++    void getServices();
++    void connectTo(const QString &path, const QVariantMap &answers, SettingsDone done);
++    QTimer mServicesTimer;
++    QElapsedTimer mLastScan;
++    bool mScanning = false;
++    qint64 mScanPause = 0;
++    QList<QPair<QString, QVariantMap>> mServices;
++    ConnmanAgent *mAgent = nullptr;
++};
++
++class UsbBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++    QList<SettingsOption> options(const QString &key) const override;
++
++protected:
++    void load() override;
++    void unload() override;
++
++private slots:
++    void configChanged();
++
++private:
++    void getConfig();
++    QStringList mModes;
++};
++
++class PowerBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++
++protected:
++    void load() override;
++};
++
++class AboutBackend : public SettingsBackend
++{
++    Q_OBJECT
++public:
++    using SettingsBackend::SettingsBackend;
++    void set(const QString &key, const QVariant &value, SettingsDone done) override;
++
++protected:
++    void load() override;
++};
++
++#endif // SETTINGSBACKENDS_H
+diff --git a/src/settingsconnman.cpp b/src/settingsconnman.cpp
+new file mode 100644
+index 0000000..6c10505
+--- /dev/null
++++ b/src/settingsconnman.cpp
+@@ -0,0 +1,300 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusArgument>
++#include <QDBusMetaType>
++#include <QDBusObjectPath>
++#include <QDBusPendingCall>
++#include <QDBusVariant>
++
++#include <memory>
++
++#define CONNMAN "net.connman"
++#define MANAGER CONNMAN ".Manager"
++#define TECHNOLOGY CONNMAN ".Technology"
++#define SERVICE CONNMAN ".Service"
++#define WIFI "/net/connman/technology/wifi"
++// The answer to the phone does not wait for connman to give up
++#define CONNECT_ANSWER_MS 8000
++#define CONNECT_TIMEOUT_MS 120000
++// A phone that asks again for the list when it changes must not keep the radio scanning
++#define SCAN_PAUSE_MS 20000
++#define FAILED_SCAN_PAUSE_MS 3000
++
++const char *const ConnmanAgent::Path = "/org/asteroidos/btsyncd/connmanagent";
++
++ConnmanAgent::ConnmanAgent(const QString &service, const QVariantMap &answers, QObject *parent)
++    : QObject(parent), mService(service), mAnswers(answers)
++{
++    QDBusConnection::systemBus().registerObject(Path, this, QDBusConnection::ExportAllSlots);
++}
++
++ConnmanAgent::~ConnmanAgent()
++{
++    QDBusConnection::systemBus().unregisterObject(Path);
++}
++
++void ConnmanAgent::ReportError(const QDBusObjectPath &, const QString &) {}
++
++QVariantMap ConnmanAgent::RequestInput(const QDBusObjectPath &service, const QVariantMap &fields)
++{
++    QVariantMap answers;
++
++    for (auto it = mAnswers.begin(); it != mAnswers.end(); ++it)
++        if (fields.contains(it.key()))
++            answers[it.key()] = it.value();
++    // Asked again: the password was wrong
++    if (service.path() != mService || answers.isEmpty() || mAsked)
++        sendErrorReply("net.connman.Agent.Error.Canceled", QString());
++    else
++        mAsked = true;
++    return answers;
++}
++
++ConnmanBackend::ConnmanBackend(QObject *parent) : SettingsBackend(parent)
++{
++    mServicesTimer.setSingleShot(true);
++    mServicesTimer.setInterval(500);
++    connect(&mServicesTimer, &QTimer::timeout, this, &ConnmanBackend::getServices);
++}
++
++void ConnmanBackend::load()
++{
++    QDBusConnection bus = QDBusConnection::systemBus();
++
++    if (!machineHas("Capabilities/HAS_WLAN", false))
++        return;
++    bus.connect(CONNMAN, QString(), SERVICE, "PropertyChanged", this, SLOT(serviceChanged(QString, QDBusVariant)));
++    bus.connect(CONNMAN, WIFI, TECHNOLOGY, "PropertyChanged", this, SLOT(technologyChanged(QString, QDBusVariant)));
++    bus.connect(CONNMAN, "/", MANAGER, "ServicesChanged", this, SLOT(servicesChanged(QDBusMessage)));
++    call(method(CONNMAN, WIFI, TECHNOLOGY, "GetProperties"), [this](const QDBusMessage &reply) {
++        if (failed(reply) || reply.arguments().isEmpty())
++            return;
++        put("wifi.powered", qdbus_cast<QVariantMap>(reply.arguments().first())["Powered"].toBool());
++        for (const char *key : { "wifi.connect", "wifi.disconnect", "wifi.forget", "wifi.autoconnect", "wifi.hidden" })
++            put(key, QVariant());
++        getServices();
++    });
++}
++
++void ConnmanBackend::unload()
++{
++    QDBusConnection bus = QDBusConnection::systemBus();
++
++    bus.disconnect(CONNMAN, QString(), SERVICE, "PropertyChanged", this, SLOT(serviceChanged(QString, QDBusVariant)));
++    bus.disconnect(CONNMAN, WIFI, TECHNOLOGY, "PropertyChanged", this, SLOT(technologyChanged(QString, QDBusVariant)));
++    bus.disconnect(CONNMAN, "/", MANAGER, "ServicesChanged", this, SLOT(servicesChanged(QDBusMessage)));
++    mServicesTimer.stop();
++    mServices.clear();
++    mScanning = false;
++    // An attempt to connect that still waits for its password ends here
++    if (mAgent) {
++        bus.asyncCall(method(CONNMAN, "/", MANAGER, "UnregisterAgent", { QVariant::fromValue(QDBusObjectPath(ConnmanAgent::Path)) }));
++        delete mAgent;
++        mAgent = nullptr;
++    }
++}
++
++void ConnmanBackend::getServices()
++{
++    call(method(CONNMAN, "/", MANAGER, "GetServices"), [this](const QDBusMessage &reply) {
++        if (failed(reply) || reply.arguments().isEmpty())
++            return;
++
++        QList<QPair<QString, QVariantMap>> services;
++        QString network;
++        const QDBusArgument argument = reply.arguments().first().value<QDBusArgument>();
++        argument.beginArray();
++        while (!argument.atEnd()) {
++            QDBusObjectPath path;
++            QVariantMap properties;
++            argument.beginStructure();
++            argument >> path >> properties;
++            argument.endStructure();
++            if (properties["Type"].toString() != "wifi")
++                continue;
++            services << qMakePair(path.path(), properties);
++            const QString state = properties["State"].toString();
++            if (network.isEmpty() && (state == "online" || state == "ready"))
++                network = properties["Name"].toString();
++        }
++        argument.endArray();
++        const auto shown = [this] {
++            QList<SettingsItem> items;
++            QStringList all;
++            ConnmanBackend::items("networks", &items);
++            for (const SettingsItem &item : std::as_const(items))
++                all << item.id << item.label << item.more["state"].toString() << item.more["autoconnect"].toString();
++            return all;
++        };
++        const QStringList before = shown();
++        mServices = services;
++        put("wifi.network", network);
++        if (isReady() && shown() != before)
++            emit itemsChanged("networks");
++    });
++}
++
++void ConnmanBackend::technologyChanged(const QString &name, const QDBusVariant &value)
++{
++    if (isReady() && name == "Powered")
++        put("wifi.powered", value.variant().toBool());
++}
++
++void ConnmanBackend::servicesChanged(const QDBusMessage &)
++{
++    if (isReady() && !mServicesTimer.isActive())
++        mServicesTimer.start();
++}
++
++void ConnmanBackend::serviceChanged(const QString &name, const QDBusVariant &)
++{
++    if (name == "State" || name == "Name" || name == "Favorite" || name == "AutoConnect")
++        servicesChanged(QDBusMessage());
++}
++
++static QString idOf(const QString &path)
++{
++    return path.section('/', -1);
++}
++
++bool ConnmanBackend::items(const QString &list, QList<SettingsItem> *items)
++{
++    if (list != "networks")
++        return false;
++    for (const auto &service : std::as_const(mServices)) {
++        const QVariantMap &p = service.second;
++        const QString state = p["State"].toString();
++        // A hidden one has no name: wifi.hidden
++        if (p["Name"].toString().isEmpty())
++            continue;
++        *items << SettingsItem { idOf(service.first), p["Name"].toString(), {
++            { "state", state == "online" || state == "ready" ? "connected" : p["Favorite"].toBool() ? "saved" : "available" },
++            { "strength", qBound(0, p["Strength"].toInt(), 100) },
++            { "secure", !p["Security"].toStringList().contains("none") },
++            { "autoconnect", p["AutoConnect"].toBool() },
++        } };
++    }
++    return true;
++}
++
++void ConnmanBackend::itemsAsked(const QString &list)
++{
++    if (list != "networks" || !values()["wifi.powered"].toBool() || mScanning || (mLastScan.isValid() && mLastScan.elapsed() < mScanPause))
++        return;
++    mScanning = true;
++    call(method(CONNMAN, WIFI, TECHNOLOGY, "Scan"), [this](const QDBusMessage &reply) {
++        mScanning = false;
++        mScanPause = failed(reply) ? FAILED_SCAN_PAUSE_MS : SCAN_PAUSE_MS;
++        mLastScan.start();
++        getServices();
++        emit itemsChanged("networks");
++    }, QDBusConnection::systemBus(), 30000);
++}
++
++// "Already enabled", "already connected"
++static bool isAlready(const QDBusMessage &reply)
++{
++    static const QStringList names = { "net.connman.Error.AlreadyConnected", "net.connman.Error.AlreadyEnabled", "net.connman.Error.AlreadyDisabled" };
++    return names.contains(reply.errorName());
++}
++
++void ConnmanBackend::connectTo(const QString &path, const QVariantMap &answers, SettingsDone done)
++{
++    if (mAgent)
++        return done("busy", QString());
++    mAgent = new ConnmanAgent(path, answers, this);
++
++    QTimer *timer = new QTimer(mAgent);
++    auto answered = std::make_shared<bool>(false);
++    const auto once = [answered, done](const QDBusMessage *reply) {
++        if (*answered)
++            return;
++        *answered = true;
++        if (reply && !isAlready(*reply))
++            answer(*reply, done);
++        else
++            done(QString(), QString());
++    };
++    const QVariantList agentPath = { QVariant::fromValue(QDBusObjectPath(ConnmanAgent::Path)) };
++    const auto finish = [=, this](const QDBusMessage &reply) {
++        QDBusConnection::systemBus().asyncCall(method(CONNMAN, "/", MANAGER, "UnregisterAgent", agentPath));
++        mAgent->deleteLater();
++        mAgent = nullptr;
++        once(&reply);
++        getServices();
++    };
++
++    timer->setSingleShot(true);
++    connect(timer, &QTimer::timeout, this, [once] { once(nullptr); });
++    timer->start(CONNECT_ANSWER_MS);
++    call(method(CONNMAN, "/", MANAGER, "RegisterAgent", agentPath), [=, this](const QDBusMessage &registered) {
++        if (failed(registered))
++            return finish(registered);
++        call(method(CONNMAN, path, SERVICE, "Connect"), finish, QDBusConnection::systemBus(), CONNECT_TIMEOUT_MS);
++    });
++}
++
++void ConnmanBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    const QVariantMap arguments = value.toMap();
++    const QString id = arguments["id"].toString();
++    QString path;
++
++    if (key == "wifi.powered") {
++        call(method(CONNMAN, WIFI, TECHNOLOGY, "SetProperty", { "Powered", QVariant::fromValue(QDBusVariant(value.toBool())) }),
++             [=, this](const QDBusMessage &reply) {
++                 const bool already = isAlready(reply);
++                 if (!failed(reply) || already)
++                     put(key, value);
++                 if (already)
++                     done(QString(), QString());
++                 else
++                     answer(reply, done);
++             });
++        return;
++    }
++
++    for (const auto &service : std::as_const(mServices)) {
++        const QString state = service.second["State"].toString();
++        const bool connected = state == "online" || state == "ready";
++        if (key == "wifi.disconnect" ? connected : key == "wifi.hidden" ? service.second["Name"].toString().isEmpty() : idOf(service.first) == id) {
++            path = service.first;
++            break;
++        }
++    }
++    if (path.isEmpty())
++        return done("not_found", QString());
++
++    const auto simple = [=](const QDBusMessage &reply) { answer(reply, done); };
++    if (key == "wifi.connect" || key == "wifi.hidden") {
++        QVariantMap answers;
++        if (arguments.contains("pass"))
++            answers["Passphrase"] = arguments["pass"];
++        if (key == "wifi.hidden")
++            answers["Name"] = arguments["ssid"];
++        connectTo(path, answers, done);
++    } else if (key == "wifi.disconnect") {
++        call(method(CONNMAN, path, SERVICE, "Disconnect"), simple);
++    } else if (key == "wifi.forget") {
++        call(method(CONNMAN, path, SERVICE, "Remove"), simple);
++    } else {
++        call(method(CONNMAN, path, SERVICE, "SetProperty", { "AutoConnect", QVariant::fromValue(QDBusVariant(arguments["on"].toBool())) }), simple);
++    }
++}
+diff --git a/src/settingsdconf.cpp b/src/settingsdconf.cpp
+new file mode 100644
+index 0000000..2159428
+--- /dev/null
++++ b/src/settingsdconf.cpp
+@@ -0,0 +1,405 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusObjectPath>
++#include <QDBusVariant>
++#include <QDir>
++#include <QSettings>
++#include <QUrl>
++
++#include <MDConfItem>
++
++#include "settingstable.h"
++
++#define QUICKPANEL "/desktop/asteroid/quickpanel/"
++#define NIGHTSTAND "/desktop/asteroid/nightstand/"
++#define DISPLAY_AOD "/org/asteroidos/settings/always-on-display"
++#define BURN_IN "/org/asteroidos/settings/burn-in-protection-level"
++
++struct Plain {
++    const char *key, *path;
++};
++
++// Kept as they are, with the default of the table
++static const Plain plain[] = {
++    { "display.aod", DISPLAY_AOD },
++    { "nightstand.enabled", NIGHTSTAND "enabled" },
++    { "nightstand.aod", NIGHTSTAND "always-on-display" },
++    { "nightstand.brightness", NIGHTSTAND "brightness" },
++    { "nightstand.delay", NIGHTSTAND "delay" },
++    { "nightstand.custom_face", NIGHTSTAND "use-custom-watchface" },
++    { "units.h12", "/org/asteroidos/settings/use-12h-format" },
++    { "units.fahrenheit", "/org/asteroidos/settings/use-fahrenheit" },
++};
++
++// Kept as the URL of a file
++static const Plain files[] = {
++    { "face.current", "/desktop/asteroid/watchface" },
++    { "nightstand.face", NIGHTSTAND "watchface" },
++    { "wallpaper.current", "/desktop/asteroid/background-filename" },
++    { "launcher.layout", "/desktop/asteroid/applauncher" },
++};
++
++// Entries of one map, with the names the launcher uses
++static const Plain panel[] = {
++    { "quickpanel.battery_bottom", "batteryBottom" },
++    { "quickpanel.battery_animation", "batteryAnimation" },
++    { "quickpanel.battery_colored", "batteryColored" },
++    { "quickpanel.particles", "particleDesign" },
++};
++
++struct Level {
++    const char *id;
++    double value;
++};
++static const Level levels[] = { { "off", 0.0 }, { "low", 0.25 }, { "medium", 0.5 }, { "high", 1.0 } };
++
++QList<SettingsFiles::File> DconfBackend::filesFor(const QString &key) const
++{
++    return key == "wallpaper.current" ? mWallpapers : key == "launcher.layout" ? mLayouts : mFaces;
++}
++
++static QVariant toType(const QVariant &value, const SettingsField *field)
++{
++    QVariant converted = value;
++    if (!converted.convert(QMetaType(field->type == SettingsField::Bool ? QMetaType::Bool : QMetaType::Int)))
++        return field->def;
++    return converted;
++}
++
++bool machineHas(const QString &key, bool def)
++{
++    return QSettings("/etc/asteroid/machine.conf", QSettings::IniFormat).value(key, def).toBool();
++}
++
++bool DconfBackend::hasToggle(const QString &id) const
++{
++    return id == "wifiToggle" ? mWlan : id == "soundToggle" ? mSpeaker : true;
++}
++
++static QStringList toggleIds()
++{
++    QStringList ids;
++    for (const SettingsOption &toggle : quickPanelToggles())
++        ids << toggle.id;
++    return ids;
++}
++
++DconfBackend::DconfBackend(QObject *parent) : SettingsBackend(parent)
++{
++    mFolderTimer.setSingleShot(true);
++    mFolderTimer.setInterval(500);
++    connect(&mFolderTimer, &QTimer::timeout, this, &DconfBackend::watchFolders);
++}
++
++void DconfBackend::load()
++{
++    QStringList paths = { BURN_IN, QUICKPANEL "fixed", QUICKPANEL "slider", QUICKPANEL "enabled", QUICKPANEL "options" };
++    for (const Plain &p : plain)
++        paths << p.path;
++    for (const Plain &p : files)
++        paths << p.path;
++    for (const QString &path : std::as_const(paths)) {
++        auto *item = new MDConfItem(path, this);
++        connect(item, &MDConfItem::valueChanged, this, &DconfBackend::update);
++        mItems[path] = item;
++    }
++    mWlan = machineHas("Capabilities/HAS_WLAN", false);
++    mSpeaker = machineHas("Capabilities/HAS_SPEAKER", false);
++    mBurnIn = machineHas("Display/NEEDS_BURN_IN_PROTECTION", true);
++    mLayouts = SettingsFiles::layouts();
++    mWatcher = new QFileSystemWatcher(this);
++    connect(mWatcher, &QFileSystemWatcher::directoryChanged, &mFolderTimer, qOverload<>(&QTimer::start));
++    watchFolders();
++    update();
++}
++
++void DconfBackend::unload()
++{
++    mFolderTimer.stop();
++    delete mWatcher;
++    mWatcher = nullptr;
++    qDeleteAll(mItems);
++    mItems.clear();
++    mFaces.clear();
++    mWallpapers.clear();
++}
++
++void DconfBackend::watchFolders()
++{
++    const QString root = SettingsFiles::userPath();
++    const QStringList folders = { root + "watchfaces", root + "wallpapers/full", root, root + "wallpapers" };
++
++    for (const QString &folder : folders)
++        if (QDir(folder).exists() && !mWatcher->directories().contains(folder))
++            mWatcher->addPath(folder);
++
++    const QList<SettingsFiles::File> faces = SettingsFiles::faces(), wallpapers = SettingsFiles::wallpapers();
++    const bool changed = faces != mFaces || wallpapers != mWallpapers;
++    const bool newFaces = SettingsFiles::ids(faces) != SettingsFiles::ids(mFaces);
++    const bool newWallpapers = SettingsFiles::ids(wallpapers) != SettingsFiles::ids(mWallpapers);
++    mFaces = faces;
++    mWallpapers = wallpapers;
++    if (!isReady())
++        return;
++    if (newFaces)
++        emit itemsChanged("faces");
++    if (newWallpapers)
++        emit itemsChanged("wallpapers");
++    if (changed)
++        update();
++}
++
++QVariant DconfBackend::stored(const QString &path) const
++{
++    return mItems[path]->value();
++}
++
++void DconfBackend::store(const QString &path, const QVariant &value)
++{
++    mItems[path]->set(value);
++}
++
++static QVariantMap filled(const QVariant &stored, const QVariantMap &defaults)
++{
++    QVariantMap map = stored.toMap();
++    if (!stored.isValid())
++        return defaults;
++    for (auto it = defaults.begin(); it != defaults.end(); ++it)
++        if (!map.contains(it.key()))
++            map[it.key()] = it.value();
++    return map;
++}
++
++QVariantMap DconfBackend::toggles() const
++{
++    QVariantMap defaults;
++    for (const QString &id : toggleIds())
++        defaults[id] = settingsField("quickpanel.on." + id)->def;
++    return filled(stored(QUICKPANEL "enabled"), defaults);
++}
++
++QVariantMap DconfBackend::panelOptions() const
++{
++    QVariantMap defaults;
++    for (const Plain &p : panel)
++        defaults[p.path] = settingsField(p.key)->def;
++    return filled(stored(QUICKPANEL "options"), defaults);
++}
++
++QStringList DconfBackend::row(const QString &path, const QString &key) const
++{
++    const QVariant value = stored(path);
++    const QStringList known = toggleIds();
++    QStringList ids;
++
++    for (const QString &id : value.isValid() ? value.toStringList() : settingsField(key)->def.toStringList())
++        if (known.contains(id) && !ids.contains(id))
++            ids << id;
++    return ids;
++}
++
++void DconfBackend::update()
++{
++    if (!isRunning())
++        return;
++    for (const Plain &p : plain) {
++        const SettingsField *field = settingsField(p.key);
++        const QVariant value = stored(p.path);
++        put(p.key, value.isValid() ? toType(value, field) : field->def);
++    }
++
++    for (const Plain &p : files) {
++        const QList<SettingsFiles::File> all = filesFor(p.key);
++        const QVariant value = stored(p.path);
++        QVariant id;
++        if (all.isEmpty()) {
++            drop(p.key);
++            continue;
++        }
++        for (const SettingsFiles::File &file : all)
++            if (value.isValid() ? file.url == value.toString() || file.url == QUrl(value.toString()).toString(QUrl::FullyDecoded)
++                                : file.id == settingsField(p.key)->def.toString())
++                id = file.id;
++        put(p.key, id);
++    }
++
++    if (mBurnIn) {
++        const QVariant level = stored(BURN_IN);
++        const double wanted = level.isValid() ? level.toDouble() : 1.0;
++        QString burnIn = levels[0].id;
++        for (const Level &l : levels)
++            if (qFuzzyCompare(1 + l.value, 1 + wanted))
++                burnIn = l.id;
++        put("display.burn_in", burnIn);
++    }
++
++    const QVariantMap on = toggles(), options = panelOptions();
++    for (const QString &id : toggleIds())
++        if (hasToggle(id))
++            put("quickpanel.on." + id, on[id].toBool());
++    for (const Plain &p : panel) {
++        const SettingsField *field = settingsField(p.key);
++        if (field->type == SettingsField::Bool)
++            put(p.key, options[p.path].toBool());
++        else
++            put(p.key, options[p.path].toString());
++    }
++
++    QStringList fixed = row(QUICKPANEL "fixed", "quickpanel.fixed").mid(0, 2), slider;
++    for (const QString &id : row(QUICKPANEL "slider", "quickpanel.slider"))
++        if (!fixed.contains(id) && hasToggle(id))
++            slider << id;
++    fixed.removeIf([this](const QString &id) { return !hasToggle(id); });
++    put("quickpanel.fixed", fixed);
++    put("quickpanel.slider", slider);
++}
++
++QList<SettingsOption> DconfBackend::options(const QString &key) const
++{
++    QList<SettingsOption> options;
++    if (key == "launcher.layout") {
++        for (const SettingsFiles::File &file : mLayouts)
++            options << SettingsOption { file.id, file.label };
++    } else if (key == "quickpanel.fixed" || key == "quickpanel.slider") {
++        for (const SettingsOption &toggle : quickPanelToggles())
++            if (hasToggle(toggle.id))
++                options << toggle;
++    }
++    return options;
++}
++
++bool DconfBackend::items(const QString &list, QList<SettingsItem> *items)
++{
++    if (list != "faces" && list != "wallpapers")
++        return false;
++    if (isRunning())
++        watchFolders();
++    for (const SettingsFiles::File &file : list == "faces" ? mFaces : mWallpapers) {
++        QVariantMap more = { { "preview", !file.preview.isEmpty() } };
++        if (list == "wallpapers")
++            more["user"] = file.user;
++        *items << SettingsItem { file.id, file.label, more };
++    }
++    return true;
++}
++
++// As in asteroid-settings: one of the fixed row and two of the sliding one stay on
++bool DconfBackend::setToggle(const QString &id, bool on)
++{
++    QVariantMap all = toggles();
++    const QStringList fixed = values()["quickpanel.fixed"].toStringList();
++    const bool isFixed = fixed.contains(id);
++    int active = 0;
++
++    if (!on && all[id].toBool()) {
++        for (const QString &other : isFixed ? fixed : values()["quickpanel.slider"].toStringList())
++            active += all[other].toBool();
++        if (active <= (isFixed ? 1 : 2))
++            return false;
++    }
++    all[id] = on;
++    store(QUICKPANEL "enabled", all);
++    return true;
++}
++
++static QVariantList toList(const QStringList &ids)
++{
++    QVariantList list;
++    for (const QString &id : ids)
++        list << id;
++    return list;
++}
++
++// Every toggle stays in exactly one of the rows
++void DconfBackend::setRow(const QString &key, const QStringList &ids)
++{
++    QStringList fixed = row(QUICKPANEL "fixed", "quickpanel.fixed").mid(0, 2), slider = row(QUICKPANEL "slider", "quickpanel.slider");
++
++    if (key == "quickpanel.fixed")
++        fixed = ids;
++    else
++        slider = ids;
++    // The fixed row has two, so one of them moves only with a SET of the fixed row
++    slider.removeIf([&](const QString &id) { return fixed.contains(id); });
++    for (const QString &id : toggleIds())
++        if (!fixed.contains(id) && !slider.contains(id))
++            slider << id;
++    store(QUICKPANEL "fixed", toList(fixed));
++    store(QUICKPANEL "slider", toList(slider));
++}
++
++// The display follows at once, unless the nightstand rules: on the charger its switch counts, otherwise the other one
++void DconfBackend::lowPower(const QString &key, bool on, SettingsDone done)
++{
++    const bool nightstand = values()["nightstand.enabled"].toBool();
++
++    call(method("com.nokia.mce", "/com/nokia/mce/request", "com.nokia.mce.request", "get_charger_type"), [=, this](const QDBusMessage &reply) {
++        const bool charging = !failed(reply) && variant(reply).toString() != "none";
++        if ((nightstand && charging) != (key == "nightstand.aod"))
++            return done(QString(), QString());
++        call(method("com.nokia.mce", "/com/nokia/mce/request", "com.nokia.mce.request", "set_config",
++                    { QVariant::fromValue(QDBusObjectPath("/system/osso/dsm/display/use_low_power_mode")), QVariant::fromValue(QDBusVariant(on)) }),
++             // What is stored is stored; without MCE it counts from the next change of the charger
++             [done](const QDBusMessage &) { done(QString(), QString()); });
++    });
++}
++
++void DconfBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    QString code;
++
++    for (const Plain &p : plain)
++        if (key == p.key)
++            store(p.path, value.typeId() == QMetaType::Bool ? value : QVariant(value.toInt()));
++    for (const Plain &p : files) {
++        if (key != p.key)
++            continue;
++        code = "not_found";
++        watchFolders();
++        for (const SettingsFiles::File &file : filesFor(key)) {
++            if (file.id == value.toString()) {
++                store(p.path, file.url);
++                code.clear();
++                break;
++            }
++        }
++    }
++    for (const Plain &p : panel) {
++        if (key == p.key) {
++            QVariantMap options = panelOptions();
++            options[p.path] = value;
++            store(QUICKPANEL "options", options);
++        }
++    }
++    if (key == "display.burn_in") {
++        for (const Level &l : levels)
++            if (value.toString() == l.id)
++                store(BURN_IN, l.value);
++    } else if (key.startsWith("quickpanel.on.")) {
++        if (!setToggle(key.mid(14), value.toBool()))
++            return done("failed", "the last ones of a row stay on");
++    } else if (key == "quickpanel.fixed" || key == "quickpanel.slider") {
++        setRow(key, value.toStringList());
++    }
++    update();
++    if (key == "display.aod" || key == "nightstand.aod")
++        return lowPower(key, value.toBool(), done);
++    done(code, QString());
++}
+diff --git a/src/settingsfiles.cpp b/src/settingsfiles.cpp
+new file mode 100644
+index 0000000..563b5f9
+--- /dev/null
++++ b/src/settingsfiles.cpp
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDir>
++#include <QFileInfo>
++#include <QSet>
++#include <QStandardPaths>
++
++#define SYSTEM_PATH "/usr/share/asteroid-launcher/"
++
++QString SettingsFiles::userPath()
++{
++    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/asteroid-launcher/";
++}
++
++// "002-analog-70s-classic": "Analog 70s Classic"
++static QString labelOf(const QString &name)
++{
++    QStringList words = name.split('-', Qt::SkipEmptyParts);
++    bool number = false;
++
++    if (words.size() > 1) {
++        words.first().toUInt(&number);
++        if (number)
++            words.removeFirst();
++    }
++    for (QString &word : words)
++        word[0] = word[0].toUpper();
++    return words.join(' ');
++}
++
++static bool usable(const QString &id)
++{
++    const QByteArray utf8 = id.toUtf8();
++    return utf8.size() <= 128 && !utf8.contains('\0') && QString::fromUtf8(utf8) == id;
++}
++
++static QString fits(const QString &path)
++{
++    const QFileInfo file(path);
++    return file.isFile() && file.size() > 0 && file.size() <= SettingsFiles::PreviewMax ? path : QString();
++}
++
++// The picture in <root>/<pixel size>/ nearest to 192 pixels
++static QString sized(const QString &root, const QString &name)
++{
++    QString best;
++    int bestDelta = 0;
++
++    const QStringList sizes = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
++    for (const QString &size : sizes) {
++        bool number = false;
++        const int delta = qAbs(size.toInt(&number) - 192);
++        const QString path = fits(root + size + '/' + name);
++        if (number && !path.isEmpty() && (best.isEmpty() || delta < bestDelta)) {
++            best = path;
++            bestDelta = delta;
++        }
++    }
++    return best;
++}
++
++static QString facePreview(const QString &name)
++{
++    const QString own = SettingsFiles::userPath() + "watchfaces-preview/";
++    const QString stock = SYSTEM_PATH "watchfaces-preview/";
++    const QStringList candidates = { sized(own, name + ".webp"), fits(own + name + "-full.webp"), fits(stock + name + "-full.webp"),
++                                     sized(stock, name + ".png") };
++    for (const QString &candidate : candidates)
++        if (!candidate.isEmpty())
++            return candidate;
++    return QString();
++}
++
++QStringList SettingsFiles::ids(const QList<File> &files)
++{
++    QStringList ids;
++    for (const File &file : files)
++        ids << file.id;
++    return ids;
++}
++
++QList<SettingsFiles::File> SettingsFiles::faces()
++{
++    QList<File> all;
++    QSet<QString> seen;
++
++    for (bool user : { false, true }) {
++        const QString root = (user ? userPath() : QStringLiteral(SYSTEM_PATH)) + "watchfaces/";
++        const QFileInfoList files = QDir(root).entryInfoList({ "*.qml" }, QDir::Files, QDir::Name);
++        for (const QFileInfo &file : files) {
++            const QString name = file.completeBaseName();
++            if (seen.contains(name) || !usable(name))
++                continue;
++            seen << name;
++            all << File { name, labelOf(name), "file://" + root + file.fileName(), facePreview(name), user };
++        }
++    }
++    return all;
++}
++
++QList<SettingsFiles::File> SettingsFiles::wallpapers()
++{
++    QList<File> all;
++
++    for (bool user : { false, true }) {
++        const QString base = (user ? userPath() : QStringLiteral(SYSTEM_PATH)) + "wallpapers/";
++        const QString root = base + "full/";
++        const QFileInfoList files = QDir(root).entryInfoList({ "*.jpg", "*.png", "*.svg" }, QDir::Files, QDir::Name);
++        for (const QFileInfo &file : files) {
++            const QString id = (user ? "user/" : "system/") + file.fileName();
++            if (!usable(id))
++                continue;
++            const QString live = root + file.completeBaseName() + ".qml";
++            const bool isLive = !user && QFileInfo::exists(live);
++            QString preview = sized(base, file.fileName());
++            if (preview.isEmpty() && file.suffix().toLower() != "svg")
++                preview = fits(file.filePath());
++            all << File { id, labelOf(file.completeBaseName()), "file://" + (isLive ? live : file.filePath()), preview, user };
++        }
++    }
++    return all;
++}
++
++QList<SettingsFiles::File> SettingsFiles::layouts()
++{
++    QList<File> all;
++    const QString root = SYSTEM_PATH "applauncher/";
++    const QFileInfoList files = QDir(root).entryInfoList({ "*.qml" }, QDir::Files, QDir::Name);
++
++    for (const QFileInfo &file : files)
++        if (usable(file.completeBaseName()))
++            all << File { file.completeBaseName(), labelOf(file.completeBaseName()), "file://" + root + file.fileName(), QString(), false };
++    return all;
++}
+diff --git a/src/settingslanguage.cpp b/src/settingslanguage.cpp
+new file mode 100644
+index 0000000..31cf5a2
+--- /dev/null
++++ b/src/settingslanguage.cpp
+@@ -0,0 +1,99 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDir>
++#include <QSettings>
++
++#include <algorithm>
++
++#define LANGUAGES "/usr/share/supported-languages"
++#define SYSTEMD "org.freedesktop.systemd1"
++#define SYSTEMD_PATH "/org/freedesktop/systemd1"
++
++static QString baseOf(const QString &locale)
++{
++    return locale.section('.', 0, 0).section('@', 0, 0).toLower();
++}
++
++// As LanguageModel of qml-asteroid does it: the same locale, the language without a region, any region of the language
++QString LanguageBackend::match(const QString &locale) const
++{
++    const QString wanted = locale.isEmpty() || locale == "C" || locale == "POSIX" ? "en" : baseOf(locale);
++    const QString language = wanted.section('_', 0, 0);
++
++    for (const SettingsOption &l : mLanguages)
++        if (baseOf(l.id) == wanted)
++            return l.id;
++    for (const SettingsOption &l : mLanguages)
++        if (baseOf(l.id) == language)
++            return l.id;
++    for (const SettingsOption &l : mLanguages)
++        if (baseOf(l.id).section('_', 0, 0) == language)
++            return l.id;
++    return QString();
++}
++
++void LanguageBackend::load()
++{
++    mLanguages.clear();
++    const QFileInfoList files = QDir(LANGUAGES).entryInfoList({ "*.conf" }, QDir::Files);
++    for (const QFileInfo &file : files) {
++        const QSettings conf(file.filePath(), QSettings::IniFormat);
++        const SettingsOption language = { conf.value("LocaleCode").toString(), conf.value("Name").toString() };
++        if (!language.id.isEmpty() && !language.label.isEmpty())
++            mLanguages << language;
++    }
++    if (mLanguages.isEmpty())
++        return;
++    std::sort(mLanguages.begin(), mLanguages.end(), [](const SettingsOption &a, const SettingsOption &b) {
++        return a.label.localeAwareCompare(b.label) < 0;
++    });
++
++    // The launcher puts a new language into the environment of the session
++    call(getProperty(SYSTEMD, SYSTEMD_PATH, SYSTEMD ".Manager", "Environment"), [this](const QDBusMessage &reply) {
++        QString locale = qEnvironmentVariable("LANG");
++        for (const QString &entry : variant(reply).toStringList())
++            if (entry.startsWith("LANG="))
++                locale = entry.mid(5);
++        const QString id = match(locale);
++        put("language.locale", id.isEmpty() ? QVariant() : QVariant(id));
++    }, QDBusConnection::sessionBus());
++}
++
++QList<SettingsOption> LanguageBackend::options(const QString &key) const
++{
++    return key == "language.locale" ? mLanguages : QList<SettingsOption>();
++}
++
++// As LanguageModel does it: the launcher applies it to what runs, and localed keeps it over a restart. polkit has no
++// rule that lets ceres do the latter, so without one the language is the old one again after a restart.
++void LanguageBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    const QString locale = value.toString();
++
++    call(method("org.nemomobile.lipstick", "/org/nemomobile/lipstick/localemanager", "org.nemomobile.lipstick", "selectLocale", { locale }),
++         [=, this](const QDBusMessage &reply) {
++             if (failed(reply))
++                 return answer(reply, done);
++             put(key, locale);
++             call(method("org.freedesktop.locale1", "/org/freedesktop/locale1", "org.freedesktop.locale1", "SetLocale",
++                         { QStringList("LANG=" + locale), false }),
++                  [done](const QDBusMessage &) { done(QString(), QString()); });
++         });
++}
+diff --git a/src/settingsmce.cpp b/src/settingsmce.cpp
+new file mode 100644
+index 0000000..2d80a76
+--- /dev/null
++++ b/src/settingsmce.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusObjectPath>
++#include <QDBusVariant>
++
++#define MCE "com.nokia.mce"
++#define MCE_REQUEST_PATH "/com/nokia/mce/request"
++#define MCE_REQUEST MCE ".request"
++#define MCE_SIGNAL_PATH "/com/nokia/mce/signal"
++#define MCE_SIGNAL MCE ".signal"
++#define DISPLAY "/system/osso/dsm/display/"
++#define TILT_AVAILABLE DISPLAY "wrist_sensor_available"
++
++static const struct {
++    const char *key, *config;
++} configs[] = {
++    { "display.brightness", DISPLAY "display_brightness" },
++    { "display.auto_brightness", DISPLAY "als_enabled" },
++    { "display.tilt_to_wake", DISPLAY "wrist_sensor_enabled" },
++    { "display.tap_to_wake", "/system/osso/dsm/powerkey/actions_gesture4" },
++};
++
++static QDBusVariant toConfig(const QString &key, const QVariant &value)
++{
++    if (key == "display.tap_to_wake")
++        return QDBusVariant(QString(value.toBool() ? "unblank" : ""));
++    return QDBusVariant(value.typeId() == QMetaType::Bool ? value : QVariant(value.toInt()));
++}
++
++void MceBackend::load()
++{
++    QDBusConnection::systemBus().connect(MCE, MCE_SIGNAL_PATH, MCE_SIGNAL, "config_change_ind", this, SLOT(configChanged(QDBusMessage)));
++
++    const auto get = [this](const QString &config, Reply reply) {
++        call(method(MCE, MCE_REQUEST_PATH, MCE_REQUEST, "get_config", { QVariant::fromValue(QDBusObjectPath(config)) }), reply);
++    };
++    get(TILT_AVAILABLE, [this, get](const QDBusMessage &reply) {
++        mTiltAvailable = variant(reply).toInt() > 0;
++        for (const auto &c : configs) {
++            const QString config = c.config;
++            get(config, [this, config](const QDBusMessage &reply) {
++                if (!failed(reply))
++                    take(config, variant(reply));
++            });
++        }
++    });
++}
++
++void MceBackend::unload()
++{
++    QDBusConnection::systemBus().disconnect(MCE, MCE_SIGNAL_PATH, MCE_SIGNAL, "config_change_ind", this, SLOT(configChanged(QDBusMessage)));
++}
++
++void MceBackend::take(const QString &config, const QVariant &value)
++{
++    for (const auto &c : configs) {
++        if (config != c.config)
++            continue;
++        const QString key = c.key;
++        if (key == "display.brightness")
++            put(key, value.toInt());
++        else if (key == "display.tap_to_wake")
++            put(key, value.toString() == "unblank");
++        else if (key != "display.tilt_to_wake" || mTiltAvailable)
++            put(key, value.toBool());
++    }
++}
++
++void MceBackend::configChanged(const QDBusMessage &message)
++{
++    if (message.arguments().size() != 2 || !isReady())
++        return;
++    const QVariant key = message.arguments().at(0), value = message.arguments().at(1);
++    take(key.userType() == qMetaTypeId<QDBusObjectPath>() ? key.value<QDBusObjectPath>().path() : key.toString(),
++         value.value<QDBusVariant>().variant());
++}
++
++void MceBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    for (const auto &c : configs) {
++        if (key != c.key)
++            continue;
++        const QString config = c.config;
++        const QDBusVariant argument = toConfig(key, value);
++        call(method(MCE, MCE_REQUEST_PATH, MCE_REQUEST, "set_config",
++                    { QVariant::fromValue(QDBusObjectPath(config)), QVariant::fromValue(argument) }),
++             [=, this](const QDBusMessage &reply) {
++                 if (!failed(reply))
++                     take(config, argument.variant());
++                 answer(reply, done);
++             });
++        return;
++    }
++    done("unavailable", QString());
++}
+diff --git a/src/settingsservice.cpp b/src/settingsservice.cpp
+new file mode 100644
+index 0000000..f231370
+--- /dev/null
++++ b/src/settingsservice.cpp
+@@ -0,0 +1,770 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsservice.h"
++
++#include <QDBusConnection>
++#include <QDBusMessage>
++#include <QDBusObjectPath>
++#include <QDBusServiceWatcher>
++#include <QDebug>
++#include <QFile>
++
++#include <memory>
++#include <utility>
++
++#include "common.h"
++#include "settingsbackends.h"
++#include "settingstable.h"
++
++#define VERSION 1
++#define OPEN_MAX 4
++#define ITEMS_MAX 100
++#define TAKEOVER_MS 30000
++#define CHANGE_MS 200
++
++void SettingsRequestChrc::WriteValue(QByteArray value, QVariantMap options)
++{
++    if (options["offset"].toUInt() != 0) {
++        sendErrorReply("org.bluez.Error.InvalidOffset", QString());
++        return;
++    }
++    bool taken = false;
++    emit written(value, options["device"].value<QDBusObjectPath>().path(), options["mtu"].toUInt(), &taken);
++    if (!taken)
++        sendErrorReply("org.bluez.Error.NotPermitted", QString());
++}
++
++void SettingsResponseChrc::send(const QByteArray &chunk)
++{
++    QDBusMessage message = QDBusMessage::createSignal(getPath().path(), DBUS_PROPERTIES_IFACE, "PropertiesChanged");
++    QVariantMap changed;
++
++    changed[QStringLiteral("Value")] = chunk;
++    message.setArguments({ GATT_CHRC_IFACE, changed, QStringList() });
++    if (!QDBusConnection::systemBus().send(message))
++        qWarning() << "Failed to send a settings notification";
++}
++
++SettingsService::SettingsService(int index, QDBusConnection bus, QObject *parent) : Service(bus, index, WM_SETTINGS_SERVICE, parent)
++{
++    SettingsRequestChrc *request = new SettingsRequestChrc(bus, 0, this);
++    mResponse = new SettingsResponseChrc(bus, 1, this);
++    addCharacteristic(request);
++    addCharacteristic(mResponse);
++    connect(request, &SettingsRequestChrc::written, this, &SettingsService::onWritten);
++    connect(mResponse, &SettingsResponseChrc::notifying, this, &SettingsService::onNotifying);
++
++    mTime = new TimeBackend(this);
++    mBackends = { new DconfBackend(this), new MceBackend(this), new VolumeBackend(this), mTime, new LanguageBackend(this),
++                  new BluetoothBackend(this), new ConnmanBackend(this), new UsbBackend(this), new PowerBackend(this), new AboutBackend(this) };
++    for (SettingsBackend *backend : std::as_const(mBackends)) {
++        connect(backend, &SettingsBackend::ready, this, &SettingsService::checkReady);
++        connect(backend, &SettingsBackend::changed, this, &SettingsService::onChanged);
++        connect(backend, &SettingsBackend::itemsChanged, this, [this](const QString &list) {
++            mDirtyLists << list;
++            if (!mChangeTimer.isActive())
++                mChangeTimer.start();
++        });
++        connect(backend, &SettingsBackend::schemaChanged, this, [this] {
++            mDirtySchema = true;
++            if (!mChangeTimer.isActive())
++                mChangeTimer.start();
++        });
++    }
++    mChangeTimer.setSingleShot(true);
++    mChangeTimer.setInterval(CHANGE_MS);
++    connect(&mChangeTimer, &QTimer::timeout, this, &SettingsService::flushChanges);
++
++    // Then neither StopNotify nor a disconnect comes
++    auto *watcher = new QDBusServiceWatcher(BLUEZ_SERVICE_NAME, QDBusConnection::systemBus(), QDBusServiceWatcher::WatchForUnregistration, this);
++    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, &SettingsService::forget);
++
++    mBuffer.resize(WM_HEADER + WM_BODY_TO_WATCH);
++    wm_rx_init(&mRx, reinterpret_cast<uint8_t *>(mBuffer.data()), size_t(mBuffer.size()));
++    mClock.start();
++}
++
++/* The phone */
++
++void SettingsService::onWritten(QByteArray value, QString device, uint mtu, bool *taken)
++{
++    const qint64 now = mClock.elapsed();
++    wm_msg message;
++
++    if (!mDevice.isEmpty() && device != mDevice) {
++        if (now - mLastWrite < TAKEOVER_MS)
++            return;
++        forget();
++    }
++    *taken = true;
++    if (mDevice.isEmpty() && !device.isEmpty()) {
++        mDevice = device;
++        QDBusConnection::systemBus().connect(BLUEZ_SERVICE_NAME, mDevice, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
++                                             this, SLOT(deviceChanged(QString, QVariantMap, QStringList)));
++    }
++    mLastWrite = now;
++    mMtu = mtu;
++    if (wm_rx_feed(&mRx, reinterpret_cast<const uint8_t *>(value.constData()), size_t(value.size()), quint64(now), &message) == 1
++        && message.id != 0)
++        handle(message);
++}
++
++void SettingsService::onNotifying(bool on)
++{
++    wm_rx_reset(&mRx);
++    if (!on)
++        forget();
++}
++
++void SettingsService::deviceChanged(const QString &interface, const QVariantMap &changed, const QStringList &)
++{
++    if (interface == DEVICE_MANAGER_IFACE && changed.contains("Connected") && !changed["Connected"].toBool())
++        forget();
++}
++
++void SettingsService::forget()
++{
++    endSession();
++    wm_rx_reset(&mRx);
++    if (mDevice.isEmpty())
++        return;
++    QDBusConnection::systemBus().disconnect(BLUEZ_SERVICE_NAME, mDevice, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
++                                            this, SLOT(deviceChanged(QString, QVariantMap, QStringList)));
++    mDevice.clear();
++}
++
++void SettingsService::startSession()
++{
++    endSession();
++    mSession = true;
++    mSessionCount++;
++    for (SettingsBackend *backend : std::as_const(mBackends))
++        backend->start();
++}
++
++void SettingsService::endSession()
++{
++    mSession = false;
++    mSessionCount++;
++    mOpen = 0;
++    mWaiting.clear();
++    mKnown.clear();
++    mDirtyKeys.clear();
++    mDirtyLists.clear();
++    mDirtySchema = false;
++    mChangeTimer.stop();
++    for (SettingsBackend *backend : std::as_const(mBackends))
++        backend->stop();
++}
++
++void SettingsService::whenReady(std::function<void()> then)
++{
++    mWaiting << then;
++    checkReady();
++}
++
++void SettingsService::checkReady()
++{
++    for (SettingsBackend *backend : std::as_const(mBackends))
++        if (!backend->isReady())
++            return;
++    const auto waiting = std::exchange(mWaiting, {});
++    for (const auto &then : waiting)
++        then();
++}
++
++void SettingsService::send(quint8 type, quint16 id, const Body &body)
++{
++    QByteArray message(WM_HEADER + WM_BODY_TO_PHONE, Qt::Uninitialized);
++    uint8_t *data = reinterpret_cast<uint8_t *>(message.data());
++    uint8_t chunk[WM_CHUNK_MAX];
++    struct wm_writer w;
++    wm_tx tx;
++    size_t n;
++
++    wm_writer(&w, data + WM_HEADER, WM_BODY_TO_PHONE);
++    body(&w);
++    if (w.failed) {
++        type = WM_ERROR;
++        wm_writer(&w, data + WM_HEADER, WM_BODY_TO_PHONE);
++        wm_put_map(&w, 1);
++        wm_put_text(&w, "code");
++        wm_put_text(&w, "internal");
++    }
++    wm_header(data, type, id, quint16(w.len));
++    wm_tx_init(&tx, data, WM_HEADER + w.len);
++    while ((n = wm_tx_next(&tx, mMtu, chunk)))
++        mResponse->send(QByteArray(reinterpret_cast<char *>(chunk), qsizetype(n)));
++}
++
++void SettingsService::reply(quint8 request, quint16 id, const Body &body)
++{
++    if (mOpen > 0)
++        mOpen--;
++    send(request | WM_REPLY, id, body);
++}
++
++static void putText(struct wm_writer *w, const QString &text)
++{
++    const QByteArray utf8 = text.toUtf8();
++    wm_put_textn(w, utf8.constData(), size_t(utf8.size()));
++}
++
++static void putPair(struct wm_writer *w, const char *key, const QString &text)
++{
++    wm_put_text(w, key);
++    putText(w, text);
++}
++
++static void putValue(struct wm_writer *w, const QVariant &value)
++{
++    switch (value.typeId()) {
++    case QMetaType::Bool:
++        wm_put_bool(w, value.toBool());
++        break;
++    case QMetaType::Int:
++    case QMetaType::UInt:
++    case QMetaType::LongLong:
++        wm_put_int(w, value.toLongLong());
++        break;
++    case QMetaType::QString:
++        putText(w, value.toString());
++        break;
++    case QMetaType::QStringList: {
++        const QStringList list = value.toStringList();
++        wm_put_array(w, size_t(list.size()));
++        for (const QString &text : list)
++            putText(w, text);
++        break;
++    }
++    default:
++        wm_put_null(w);
++    }
++}
++
++void SettingsService::error(quint16 id, const QString &code, const QString &key, const QString &message, int max)
++{
++    if (mOpen > 0)
++        mOpen--;
++    send(WM_ERROR, id, [&](struct wm_writer *w) {
++        wm_put_map(w, size_t(1 + !key.isEmpty() + !message.isEmpty() + (max >= 0)));
++        putPair(w, "code", code);
++        if (!key.isEmpty())
++            putPair(w, "key", key);
++        if (!message.isEmpty()) {
++            QByteArray utf8 = message.toUtf8().left(1024);
++            while (!utf8.isEmpty() && !wm_utf8(reinterpret_cast<const uint8_t *>(utf8.constData()), size_t(utf8.size())))
++                utf8.chop(1);
++            wm_put_text(w, "msg");
++            wm_put_textn(w, utf8.constData(), size_t(utf8.size()));
++        }
++        if (max >= 0) {
++            wm_put_text(w, "max");
++            wm_put_int(w, max);
++        }
++    });
++}
++
++static QString textOf(const wm_value &value)
++{
++    return value.type == WM_TEXT ? QString::fromUtf8(reinterpret_cast<const char *>(value.s), qsizetype(value.n)) : QString();
++}
++
++static bool getText(const wm_value &map, const char *key, QString *text)
++{
++    wm_value value;
++    if (!wm_get(&map, key, &value) || value.type != WM_TEXT)
++        return false;
++    *text = textOf(value);
++    return true;
++}
++
++/* Requests */
++
++void SettingsService::handle(const wm_msg &message)
++{
++    wm_value body;
++
++    if (message.type == 0 || message.type >= WM_CHANGED)
++        return;
++    if (!wm_cbor_read(message.body, message.size, &body)) {
++        mOpen++;
++        return error(message.id, "bad_request");
++    }
++    if (message.type == WM_HELLO)
++        return hello(message.id, body);
++    mOpen++;
++    if (!mSession)
++        return error(message.id, "hello");
++    if (mOpen > OPEN_MAX)
++        return error(message.id, "busy");
++
++    const quint16 id = message.id;
++    switch (message.type) {
++    case WM_SCHEMA:
++        return whenReady([this, id] { schema(id); });
++    // The bytes of the request are gone when the backends are not ready yet
++    case WM_SET:
++    case WM_ITEMS:
++    case WM_PREVIEW: {
++        const QByteArray copy(reinterpret_cast<const char *>(message.body), qsizetype(message.size));
++        const quint8 type = message.type;
++        return whenReady([this, id, type, copy] {
++            wm_value again;
++            if (!wm_cbor_read(reinterpret_cast<const uint8_t *>(copy.constData()), size_t(copy.size()), &again))
++                return error(id, "internal");
++            if (type == WM_SET)
++                set(id, again);
++            else if (type == WM_ITEMS)
++                items(id, again);
++            else
++                preview(id, again);
++        });
++    }
++    default:
++        error(id, "unknown_type");
++    }
++}
++
++void SettingsService::hello(quint16 id, const wm_value &body)
++{
++    int64_t version;
++
++    if (!wm_get_int(&body, "v", &version)) {
++        mOpen++;
++        return error(id, "bad_request", "v");
++    }
++    if (version < 1) {
++        mOpen++;
++        send(WM_ERROR, id, [](struct wm_writer *w) {
++            wm_put_map(w, 2);
++            putPair(w, "code", "version");
++            wm_put_text(w, "v");
++            wm_put_int(w, VERSION);
++        });
++        mOpen--;
++        return;
++    }
++    startSession();
++    reply(WM_HELLO, id, [version](struct wm_writer *w) {
++        wm_put_map(w, 1);
++        wm_put_text(w, "v");
++        wm_put_int(w, qMin<int64_t>(version, VERSION));
++    });
++}
++
++SettingsBackend *SettingsService::backendOf(const QString &key) const
++{
++    for (SettingsBackend *backend : mBackends)
++        if (backend->values().contains(key))
++            return backend;
++    return nullptr;
++}
++
++QList<SettingsOption> SettingsService::optionsOf(const SettingsField &field, SettingsBackend *backend) const
++{
++    const QList<SettingsOption> options = backend->options(field.key);
++    return options.isEmpty() ? field.options : options;
++}
++
++static void putOptions(struct wm_writer *w, const QList<SettingsOption> &options)
++{
++    wm_put_text(w, "options");
++    wm_put_array(w, size_t(options.size()));
++    for (const SettingsOption &option : options) {
++        wm_put_map(w, 2);
++        putPair(w, "id", option.id);
++        putPair(w, "label", option.label);
++    }
++}
++
++static void putInt(struct wm_writer *w, const char *key, int value)
++{
++    wm_put_text(w, key);
++    wm_put_int(w, value);
++}
++
++static void putTrue(struct wm_writer *w, const char *key)
++{
++    wm_put_text(w, key);
++    wm_put_bool(w, true);
++}
++
++static void putArgument(struct wm_writer *w, const SettingsArgument &argument)
++{
++    const bool range = argument.min != 0 || argument.max != 0;
++
++    wm_put_map(w, size_t(3 + 2 * range + !argument.list.isEmpty() + argument.optional));
++    putPair(w, "key", argument.key);
++    putPair(w, "type", argument.type);
++    putPair(w, "label", argument.label);
++    if (range) {
++        putInt(w, "min", argument.min);
++        putInt(w, "max", argument.max);
++    }
++    if (!argument.list.isEmpty())
++        putPair(w, "list", argument.list);
++    if (argument.optional)
++        putTrue(w, "opt");
++}
++
++void SettingsService::putField(struct wm_writer *w, const SettingsField &field, SettingsBackend *backend)
++{
++    const bool isInt = field.type == SettingsField::Int, isOrder = field.type == SettingsField::Order;
++    const bool hasOptions = field.type == SettingsField::Enum || isOrder;
++    const bool isAction = field.type == SettingsField::Action;
++
++    wm_put_map(w, size_t(4 + field.def.isValid() + 3 * isInt + !field.unit.isEmpty() + hasOptions + 2 * isOrder + !field.list.isEmpty()
++                         + !field.condition.isEmpty() + field.readOnly + field.confirm + isAction));
++    putPair(w, "key", field.key);
++    putPair(w, "type", field.typeName());
++    putPair(w, "label", field.label);
++    wm_put_text(w, "value");
++    putValue(w, backend->values()[field.key]);
++    if (field.def.isValid()) {
++        wm_put_text(w, "def");
++        putValue(w, field.def);
++    }
++    if (isInt || isOrder) {
++        putInt(w, "min", field.min);
++        putInt(w, "max", field.max);
++    }
++    if (isInt)
++        putInt(w, "step", field.step);
++    if (!field.unit.isEmpty())
++        putPair(w, "unit", field.unit);
++    if (hasOptions)
++        putOptions(w, optionsOf(field, backend));
++    if (!field.list.isEmpty())
++        putPair(w, "list", field.list);
++    if (!field.condition.isEmpty())
++        putPair(w, "if", field.condition);
++    if (field.readOnly)
++        putTrue(w, "ro");
++    if (field.confirm)
++        putTrue(w, "confirm");
++    if (isAction) {
++        wm_put_text(w, "args");
++        wm_put_array(w, size_t(field.arguments.size()));
++        for (const SettingsArgument &argument : field.arguments)
++            putArgument(w, argument);
++    }
++}
++
++void SettingsService::schema(quint16 id)
++{
++    mTime->refreshClock();
++
++    QList<QPair<const SettingsPage *, QList<const SettingsField *>>> pages;
++    for (const SettingsPage &page : settingsTable()) {
++        QList<const SettingsField *> fields;
++        for (const SettingsField &field : page.fields) {
++            SettingsBackend *backend = backendOf(field.key);
++            if (!backend)
++                continue;
++            fields << &field;
++            mKnown[field.key] = backend->values()[field.key];
++        }
++        if (!fields.isEmpty())
++            pages << qMakePair(&page, fields);
++    }
++    mDirtyKeys.clear();
++    mDirtySchema = false;
++
++    reply(WM_SCHEMA, id, [&](struct wm_writer *w) {
++        wm_put_map(w, 1);
++        wm_put_text(w, "pages");
++        wm_put_array(w, size_t(pages.size()));
++        for (const auto &page : pages) {
++            wm_put_map(w, 3);
++            putPair(w, "id", page.first->id);
++            putPair(w, "label", page.first->label);
++            wm_put_text(w, "fields");
++            wm_put_array(w, size_t(page.second.size()));
++            for (const SettingsField *field : page.second)
++                putField(w, *field, backendOf(field->key));
++        }
++    });
++}
++
++bool SettingsService::allItems(const QString &list, QList<SettingsItem> *items) const
++{
++    for (SettingsBackend *backend : mBackends)
++        if (backend->items(list, items))
++            return true;
++    return false;
++}
++
++bool SettingsService::hasItem(const QString &list, const QString &id) const
++{
++    QList<SettingsItem> items;
++
++    allItems(list, &items);
++    for (const SettingsItem &item : std::as_const(items))
++        if (item.id == id)
++            return true;
++    return false;
++}
++
++QString SettingsService::checkArgument(const SettingsArgument &argument, const wm_value &value, QVariant *out) const
++{
++    if (argument.type == "bool" && value.type == WM_BOOL) {
++        *out = value.b;
++    } else if (argument.type == "int" && value.type == WM_INT && value.i >= argument.min && value.i <= argument.max) {
++        *out = int(value.i);
++    } else if ((argument.type == "text" || argument.type == "secret") && value.type == WM_TEXT && int64_t(value.n) >= argument.min
++               && int64_t(value.n) <= argument.max) {
++        *out = textOf(value);
++    } else if (argument.type == "item" && value.type == WM_TEXT) {
++        if (!hasItem(argument.list, textOf(value)))
++            return "not_found";
++        *out = textOf(value);
++    } else {
++        return "bad_value";
++    }
++    return QString();
++}
++
++QString SettingsService::check(const SettingsField &field, SettingsBackend *backend, const wm_value &value, QVariant *out) const
++{
++    const auto isOption = [&](const QString &id) {
++        for (const SettingsOption &option : optionsOf(field, backend))
++            if (option.id == id)
++                return true;
++        return false;
++    };
++
++    switch (field.type) {
++    case SettingsField::Bool:
++        if (value.type != WM_BOOL)
++            return "bad_value";
++        *out = value.b;
++        break;
++    case SettingsField::Int:
++        if (value.type != WM_INT || value.i < field.min || value.i > field.max || (value.i - field.min) % field.step != 0)
++            return "bad_value";
++        *out = int(value.i);
++        break;
++    case SettingsField::Enum:
++        if (value.type != WM_TEXT || !isOption(textOf(value)))
++            return "bad_value";
++        *out = textOf(value);
++        break;
++    case SettingsField::Order: {
++        QStringList ids;
++        wm_value element;
++        struct wm_iter it = wm_iter(&value);
++        if (value.type != WM_ARRAY)
++            return "bad_value";
++        while (wm_next(&it, nullptr, &element)) {
++            const QString id = textOf(element);
++            if (element.type != WM_TEXT || ids.contains(id) || !isOption(id))
++                return "bad_value";
++            ids << id;
++        }
++        if (ids.size() < field.min || ids.size() > field.max)
++            return "bad_value";
++        *out = ids;
++        break;
++    }
++    case SettingsField::Item:
++        if (value.type != WM_TEXT)
++            return "bad_value";
++        if (!hasItem(field.list, textOf(value)))
++            return "not_found";
++        *out = textOf(value);
++        break;
++    case SettingsField::Action: {
++        QVariantMap arguments;
++        if (value.type != WM_MAP && (value.type != WM_NULL || !field.arguments.isEmpty()))
++            return "bad_value";
++        for (const SettingsArgument &argument : field.arguments) {
++            wm_value given;
++            QVariant taken;
++            if (!wm_get(&value, argument.key.toUtf8().constData(), &given) || given.type == WM_NULL) {
++                if (!argument.optional)
++                    return "bad_value";
++                continue;
++            }
++            const QString code = checkArgument(argument, given, &taken);
++            if (!code.isEmpty())
++                return code;
++            arguments[argument.key] = taken;
++        }
++        *out = arguments;
++        break;
++    }
++    case SettingsField::Text:
++        return "read_only";
++    }
++    return QString();
++}
++
++void SettingsService::set(quint16 id, const wm_value &body)
++{
++    wm_value value;
++    QVariant taken;
++    QString key;
++
++    if (!getText(body, "key", &key))
++        return error(id, "bad_request", "key");
++    if (!wm_get(&body, "value", &value))
++        return error(id, "bad_request", "value");
++    const SettingsField *field = settingsField(key);
++    if (!field)
++        return error(id, "unknown_key");
++    if (field->readOnly)
++        return error(id, "read_only", key);
++    SettingsBackend *backend = backendOf(key);
++    if (!backend)
++        return error(id, "unavailable", key);
++    const QString code = check(*field, backend, value, &taken);
++    if (!code.isEmpty())
++        return error(id, code, key);
++
++    const unsigned session = mSessionCount;
++    auto answered = std::make_shared<bool>(false);
++    backend->set(key, taken, [=, this](const QString &failure, const QString &message) {
++        if (session != mSessionCount || *answered)
++            return;
++        *answered = true;
++        if (!failure.isEmpty())
++            return error(id, failure, key, message);
++        const QVariant now = field->type == SettingsField::Action ? QVariant() : backend->values().value(key);
++        mKnown[key] = now;
++        reply(WM_SET, id, [&](struct wm_writer *w) {
++            wm_put_map(w, 2);
++            putPair(w, "key", key);
++            wm_put_text(w, "value");
++            putValue(w, now);
++        });
++    });
++}
++
++void SettingsService::items(quint16 id, const wm_value &body)
++{
++    QList<SettingsItem> all;
++    QString list, after;
++    wm_value given;
++    qsizetype first = 0;
++
++    if (!getText(body, "list", &list))
++        return error(id, "bad_request", "list");
++    if (wm_get(&body, "after", &given) && given.type != WM_NULL && given.type != WM_TEXT)
++        return error(id, "bad_request", "after");
++    getText(body, "after", &after);
++    if (!allItems(list, &all))
++        return error(id, "not_found", "list");
++    if (!after.isEmpty()) {
++        while (first < all.size() && all[first].id != after)
++            first++;
++        if (first == all.size())
++            return error(id, "not_found", "after");
++        first++;
++    }
++
++    const QList<SettingsItem> page = all.mid(first, ITEMS_MAX);
++    reply(WM_ITEMS, id, [&](struct wm_writer *w) {
++        wm_put_map(w, 2);
++        wm_put_text(w, "items");
++        wm_put_array(w, size_t(page.size()));
++        for (const SettingsItem &item : page) {
++            wm_put_map(w, size_t(2 + item.more.size()));
++            putPair(w, "id", item.id);
++            putPair(w, "label", item.label);
++            for (auto it = item.more.begin(); it != item.more.end(); ++it) {
++                putText(w, it.key());
++                putValue(w, it.value());
++            }
++        }
++        wm_put_text(w, "more");
++        wm_put_bool(w, first + page.size() < all.size());
++    });
++    if (after.isEmpty())
++        for (SettingsBackend *backend : std::as_const(mBackends))
++            backend->itemsAsked(list);
++}
++
++void SettingsService::preview(quint16 id, const wm_value &body)
++{
++    QString list, item;
++
++    if (!getText(body, "list", &list) || (list != "faces" && list != "wallpapers"))
++        return error(id, "bad_request", "list");
++    if (!getText(body, "id", &item))
++        return error(id, "bad_request", "id");
++    for (const SettingsFiles::File &file : list == "faces" ? SettingsFiles::faces() : SettingsFiles::wallpapers()) {
++        if (file.id != item || file.preview.isEmpty())
++            continue;
++        QFile picture(file.preview);
++        if (!picture.open(QIODevice::ReadOnly))
++            return error(id, "io");
++        if (picture.size() > SettingsFiles::PreviewMax)
++            return error(id, "too_large", QString(), QString(), SettingsFiles::PreviewMax);
++        const QByteArray data = picture.read(SettingsFiles::PreviewMax);
++        const QString suffix = file.preview.section('.', -1).toLower();
++        return reply(WM_PREVIEW, id, [&](struct wm_writer *w) {
++            wm_put_map(w, 3);
++            putPair(w, "id", item);
++            putPair(w, "mime", "image/" + (suffix == "jpg" ? QStringLiteral("jpeg") : suffix));
++            wm_put_text(w, "data");
++            wm_put_bytes(w, data.constData(), size_t(data.size()));
++        });
++    }
++    error(id, "not_found", "id");
++}
++
++/* Changes */
++
++void SettingsService::onChanged(const QString &key)
++{
++    // These would come every minute
++    if (key == "time.now" || key == "date.now")
++        return;
++    mDirtyKeys << key;
++    if (!mChangeTimer.isActive())
++        mChangeTimer.start();
++}
++
++void SettingsService::flushChanges()
++{
++    const QSet<QString> keys = std::exchange(mDirtyKeys, {}), lists = std::exchange(mDirtyLists, {});
++
++    for (const QString &key : keys) {
++        SettingsBackend *backend = backendOf(key);
++        if (!backend || !mKnown.contains(key) || backend->values()[key] == mKnown[key])
++            continue;
++        mKnown[key] = backend->values()[key];
++        send(WM_CHANGED, 0, [&](struct wm_writer *w) {
++            wm_put_map(w, 2);
++            putPair(w, "key", key);
++            wm_put_text(w, "value");
++            putValue(w, mKnown[key]);
++        });
++    }
++    for (const QString &list : lists)
++        send(WM_CHANGED, 0, [&](struct wm_writer *w) {
++            wm_put_map(w, 1);
++            putPair(w, "list", list);
++        });
++    if (std::exchange(mDirtySchema, false))
++        send(WM_CHANGED, 0, [](struct wm_writer *w) {
++            wm_put_map(w, 1);
++            putTrue(w, "schema");
++        });
++}
+diff --git a/src/settingsservice.h b/src/settingsservice.h
+new file mode 100644
+index 0000000..1572384
+--- /dev/null
++++ b/src/settingsservice.h
+@@ -0,0 +1,134 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SETTINGSSERVICE_H
++#define SETTINGSSERVICE_H
++
++#include <QDBusContext>
++#include <QElapsedTimer>
++#include <QSet>
++#include <QTimer>
++
++#include "service.h"
++#include "characteristic.h"
++#include "settingsbackend.h"
++#include "wm_cbor.h"
++#include "wm_frame.h"
++
++struct SettingsArgument;
++struct SettingsField;
++class SettingsFiles;
++class TimeBackend;
++
++class SettingsRequestChrc : public Characteristic, protected QDBusContext
++{
++    Q_OBJECT
++public:
++    SettingsRequestChrc(QDBusConnection bus, int index, Service *service)
++        : Characteristic(bus, index, WM_SETTINGS_REQUEST, {"encrypt-authenticated-write"}, service) {}
++
++public slots:
++    void WriteValue(QByteArray value, QVariantMap options);
++
++signals:
++    void written(QByteArray value, QString device, uint mtu, bool *taken);
++};
++
++class SettingsResponseChrc : public Characteristic
++{
++    Q_OBJECT
++public:
++    SettingsResponseChrc(QDBusConnection bus, int index, Service *service)
++        : Characteristic(bus, index, WM_SETTINGS_RESPONSE, {"encrypt-authenticated-read", "encrypt-authenticated-notify"}, service) {}
++
++    void send(const QByteArray &chunk);
++
++public slots:
++    QByteArray ReadValue(QVariantMap) { return QByteArray(); }
++    void StartNotify() { emit notifying(true); }
++    void StopNotify() { emit notifying(false); }
++
++signals:
++    void notifying(bool on);
++};
++
++/* Settings, watchfaces and wallpapers for the phone: docs/protocol.md of asteroid-watch-manager. Everything the phone
++ * can name comes from the table of settingstable.cpp. Without a phone in a session nothing is watched. */
++class SettingsService : public Service
++{
++    Q_OBJECT
++public:
++    explicit SettingsService(int index, QDBusConnection bus, QObject *parent = 0);
++
++private slots:
++    void onWritten(QByteArray value, QString device, uint mtu, bool *taken);
++    void onNotifying(bool on);
++    void forget();
++    void deviceChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
++
++private:
++    typedef std::function<void(struct wm_writer *)> Body;
++
++    void handle(const wm_msg &message);
++    void hello(quint16 id, const wm_value &body);
++    void schema(quint16 id);
++    void set(quint16 id, const wm_value &body);
++    void items(quint16 id, const wm_value &body);
++    void preview(quint16 id, const wm_value &body);
++
++    void startSession();
++    void endSession();
++    void whenReady(std::function<void()> then);
++    void checkReady();
++    SettingsBackend *backendOf(const QString &key) const;
++    QList<SettingsOption> optionsOf(const SettingsField &field, SettingsBackend *backend) const;
++    bool allItems(const QString &list, QList<SettingsItem> *items) const;
++    bool hasItem(const QString &list, const QString &id) const;
++    QString check(const SettingsField &field, SettingsBackend *backend, const wm_value &value, QVariant *out) const;
++    QString checkArgument(const SettingsArgument &argument, const wm_value &value, QVariant *out) const;
++    void putField(struct wm_writer *w, const SettingsField &field, SettingsBackend *backend);
++
++    void onChanged(const QString &key);
++    void flushChanges();
++
++    // A reply or ERROR; one that comes after its session is dropped
++    void send(quint8 type, quint16 id, const Body &body);
++    void reply(quint8 request, quint16 id, const Body &body);
++    void error(quint16 id, const QString &code, const QString &key = QString(), const QString &message = QString(), int max = -1);
++
++    SettingsResponseChrc *mResponse;
++    QList<SettingsBackend *> mBackends;
++    TimeBackend *mTime;
++
++    QByteArray mBuffer;
++    wm_rx mRx;
++    QElapsedTimer mClock;
++    qint64 mLastWrite = 0;
++    QString mDevice;
++    uint mMtu = WM_MTU_MIN;
++
++    bool mSession = false;
++    unsigned mSessionCount = 0;
++    int mOpen = 0;
++    QList<std::function<void()>> mWaiting;
++    QHash<QString, QVariant> mKnown; // what the phone has been told
++    QSet<QString> mDirtyKeys, mDirtyLists;
++    bool mDirtySchema = false;
++    QTimer mChangeTimer;
++};
++
++#endif // SETTINGSSERVICE_H
+diff --git a/src/settingssystem.cpp b/src/settingssystem.cpp
+new file mode 100644
+index 0000000..8c03ba0
+--- /dev/null
++++ b/src/settingssystem.cpp
+@@ -0,0 +1,217 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusArgument>
++#include <QDBusMetaType>
++#include <QDBusObjectPath>
++#include <QDBusPendingCall>
++#include <QFile>
++#include <QSettings>
++#include <QTimer>
++
++#include <sys/sysinfo.h>
++#include <sys/utsname.h>
++
++#include "application.h"
++#include "common.h"
++
++#define USB "com.meego.usb_moded"
++#define USB_PATH "/com/meego/usb_moded"
++#define LOGIN "org.freedesktop.login1"
++#define LOGIN_PATH "/org/freedesktop/login1"
++#define LOGIN_MANAGER LOGIN ".Manager"
++// For the answer to reach the phone
++#define POWER_DELAY_MS 1000
++
++void BluetoothBackend::load()
++{
++    call(method(BLUEZ_SERVICE_NAME, "/", DBUS_OM_IFACE, "GetManagedObjects"), [this](const QDBusMessage &reply) {
++        if (failed(reply) || reply.arguments().isEmpty())
++            return;
++        const auto objects = qdbus_cast<ManagedObjectList>(reply.arguments().first());
++        bool connected = false;
++        for (const InterfaceList &interfaces : objects) {
++            if (interfaces.contains("org.bluez.Adapter1"))
++                put("bluetooth.powered", interfaces["org.bluez.Adapter1"]["Powered"].toBool());
++            connected |= interfaces.value(DEVICE_MANAGER_IFACE).value("Connected").toBool();
++        }
++        if (values().contains("bluetooth.powered"))
++            put("bluetooth.connected", connected);
++    });
++}
++
++void BluetoothBackend::set(const QString &, const QVariant &, SettingsDone done)
++{
++    done("read_only", QString());
++}
++
++void UsbBackend::load()
++{
++    QDBusConnection::systemBus().connect(USB, USB_PATH, USB, "sig_usb_config_ind", this, SLOT(configChanged()));
++    call(method(USB, USB_PATH, USB, "get_modes"), [this](const QDBusMessage &reply) {
++        mModes.clear();
++        for (const QString &mode : variant(reply).toString().split(',', Qt::SkipEmptyParts))
++            mModes << mode.trimmed();
++        getConfig();
++    });
++}
++
++void UsbBackend::unload()
++{
++    QDBusConnection::systemBus().disconnect(USB, USB_PATH, USB, "sig_usb_config_ind", this, SLOT(configChanged()));
++}
++
++void UsbBackend::configChanged()
++{
++    if (isReady())
++        getConfig();
++}
++
++void UsbBackend::getConfig()
++{
++    call(method(USB, USB_PATH, USB, "get_config"), [this](const QDBusMessage &reply) {
++        if (failed(reply))
++            return;
++        const QString mode = variant(reply).toString();
++        QVariant known;
++        for (const SettingsOption &option : options("usb.mode"))
++            if (option.id == mode)
++                known = mode;
++        put("usb.mode", known);
++    });
++}
++
++QList<SettingsOption> UsbBackend::options(const QString &key) const
++{
++    QList<SettingsOption> options;
++    if (key != "usb.mode")
++        return options;
++    for (const SettingsOption &option : QList<SettingsOption> { { "charging_only", "Charging only" }, { "developer_mode", "SSH" }, { "adb_mode", "ADB" } })
++        if (option.id == "charging_only" || mModes.isEmpty() || mModes.contains(option.id))
++            options << option;
++    return options;
++}
++
++void UsbBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    const QString mode = value.toString();
++
++    call(method(USB, USB_PATH, USB, "set_config", { mode }), [=, this](const QDBusMessage &reply) {
++        if (failed(reply))
++            return answer(reply, done);
++        put(key, mode);
++        // Refused without a cable
++        call(method(USB, USB_PATH, USB, "set_mode", { mode }), [done](const QDBusMessage &) { done(QString(), QString()); });
++    });
++}
++
++void PowerBackend::load()
++{
++    call(method(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "CanReboot"), [this](const QDBusMessage &reply) {
++        if (variant(reply).toString() != "yes")
++            return;
++        put("power.reboot", QVariant());
++        call(method(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "CanRebootParameter"), [this](const QDBusMessage &reply) {
++            if (variant(reply).toString() == "yes")
++                put("power.bootloader", QVariant());
++        });
++    });
++    call(method(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "CanPowerOff"), [this](const QDBusMessage &reply) {
++        if (variant(reply).toString() == "yes")
++            put("power.off", QVariant());
++    });
++}
++
++void PowerBackend::set(const QString &key, const QVariant &, SettingsDone done)
++{
++    const auto later = [](const QString &name) {
++        QTimer::singleShot(POWER_DELAY_MS, [name] {
++            QDBusConnection::systemBus().asyncCall(method(LOGIN, LOGIN_PATH, LOGIN_MANAGER, name, { false }));
++        });
++    };
++
++    if (key == "power.off") {
++        later("PowerOff");
++        return done(QString(), QString());
++    }
++    const bool bootloader = key == "power.bootloader";
++    call(method(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "SetRebootParameter", { QString(bootloader ? "bootloader" : "") }), [=](const QDBusMessage &reply) {
++        // A plain restart works without it
++        if (bootloader && failed(reply))
++            return answer(reply, done);
++        later("Reboot");
++        done(QString(), QString());
++    });
++}
++
++static QString firstLine(const QString &path)
++{
++    QFile file(path);
++    if (!file.open(QIODevice::ReadOnly))
++        return QString();
++    return QString::fromUtf8(file.readLine(256)).remove(QChar(0)).trimmed();
++}
++
++void AboutBackend::load()
++{
++    const QSettings machine("/etc/asteroid/machine.conf", QSettings::IniFormat);
++    QHash<QString, QString> release;
++    QFile file("/etc/os-release");
++    utsname system;
++    struct sysinfo info;
++
++    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
++        const QList<QByteArray> lines = file.read(16384).split('\n');
++        for (const QByteArray &line : lines) {
++            const int at = line.indexOf('=');
++            QString value = QString::fromUtf8(line.mid(at + 1)).trimmed();
++            if (value.size() >= 2 && value.startsWith('"') && value.endsWith('"'))
++                value = value.mid(1, value.size() - 2);
++            if (at > 0)
++                release[QString::fromUtf8(line.left(at))] = value;
++        }
++    }
++
++    QHash<QString, QString> texts = {
++        { "about.os", release["NAME"] },
++        { "about.version", release.value("VERSION", release["VERSION_ID"]) },
++        { "about.build", release["BUILD_ID"] },
++        { "about.codename", machine.value("Identity/MACHINE").toString() },
++        { "about.hostname", firstLine("/etc/hostname") },
++        { "about.qt", qVersion() },
++    };
++    for (const char *path : { "/config/serial/serial.txt", "/run/config/serial", "/sys/firmware/devicetree/base/firmware/android/serialno" })
++        if (texts["about.serial"].isEmpty())
++            texts["about.serial"] = firstLine(path);
++    if (uname(&system) == 0)
++        texts["about.kernel"] = system.release;
++    // "U:450x450p-60"
++    texts["about.screen"] = firstLine("/sys/class/graphics/fb0/modes").section(':', -1).section('p', 0, 0);
++    if (::sysinfo(&info) == 0)
++        texts["about.uptime"] = QString("%1 d %2:%3").arg(info.uptime / 86400).arg(info.uptime / 3600 % 24, 2, 10, QChar('0'))
++            .arg(info.uptime / 60 % 60, 2, 10, QChar('0'));
++    for (auto it = texts.begin(); it != texts.end(); ++it)
++        if (!it.value().isEmpty())
++            put(it.key(), it.value());
++}
++
++void AboutBackend::set(const QString &, const QVariant &, SettingsDone done)
++{
++    done("read_only", QString());
++}
+diff --git a/src/settingstable.cpp b/src/settingstable.cpp
+new file mode 100644
+index 0000000..286bb89
+--- /dev/null
++++ b/src/settingstable.cpp
+@@ -0,0 +1,212 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingstable.h"
++
++#include <QHash>
++
++QString SettingsField::typeName() const
++{
++    static const char *const names[] = { "bool", "int", "enum", "order", "text", "item", "action" };
++    return names[type];
++}
++
++const QList<SettingsOption> &quickPanelToggles()
++{
++    static const QList<SettingsOption> toggles = {
++        { "lockButton", "Lock button" }, { "settingsButton", "Settings" }, { "brightnessToggle", "Brightness" },
++        { "bluetoothToggle", "Bluetooth" }, { "hapticsToggle", "Vibration" }, { "wifiToggle", "Wi-Fi" },
++        { "soundToggle", "Sound" }, { "cinemaToggle", "Cinema mode" }, { "aodToggle", "Always on Display" },
++        { "powerOffToggle", "Power off" }, { "rebootToggle", "Reboot" }, { "musicButton", "Music" },
++        { "flashlightButton", "Flashlight" },
++    };
++    return toggles;
++}
++
++static SettingsField toggle(const QString &key, const QString &label, const QVariant &def = QVariant(), const QString &condition = QString())
++{
++    SettingsField f { key, label, SettingsField::Bool };
++    f.def = def;
++    f.condition = condition;
++    return f;
++}
++
++static SettingsField number(const QString &key, const QString &label, int min, int max, int step, const QString &unit,
++                            const QVariant &def = QVariant(), const QString &condition = QString())
++{
++    SettingsField f { key, label, SettingsField::Int };
++    f.min = min;
++    f.max = max;
++    f.step = step;
++    f.unit = unit;
++    f.def = def;
++    f.condition = condition;
++    return f;
++}
++
++static SettingsField choice(const QString &key, const QString &label, const QList<SettingsOption> &options = {}, const QVariant &def = QVariant())
++{
++    SettingsField f { key, label, SettingsField::Enum };
++    f.options = options;
++    f.def = def;
++    return f;
++}
++
++static SettingsField order(const QString &key, const QString &label, int min, int max, const QStringList &def)
++{
++    SettingsField f { key, label, SettingsField::Order };
++    f.options = quickPanelToggles();
++    f.min = min;
++    f.max = max;
++    f.def = def;
++    return f;
++}
++
++static SettingsField item(const QString &key, const QString &label, const QString &list, const QVariant &def = QVariant(),
++                          const QString &condition = QString())
++{
++    SettingsField f { key, label, SettingsField::Item };
++    f.list = list;
++    f.def = def;
++    f.condition = condition;
++    return f;
++}
++
++static SettingsField shown(const QString &key, const QString &label, SettingsField::Type type = SettingsField::Text)
++{
++    SettingsField f { key, label, type };
++    f.readOnly = true;
++    return f;
++}
++
++static SettingsField action(const QString &key, const QString &label, const QList<SettingsArgument> &arguments = {}, bool confirm = false)
++{
++    SettingsField f { key, label, SettingsField::Action };
++    f.arguments = arguments;
++    f.confirm = confirm;
++    return f;
++}
++
++static QList<SettingsPage> makeTable()
++{
++    const SettingsArgument network = { "id", "item", "Network", "networks" };
++    const SettingsArgument password = { "pass", "secret", "Password", QString(), 5, 64, true };
++    const QStringList off = { "musicButton", "flashlightButton" };
++    const QStringList fixed = { "lockButton", "settingsButton" };
++
++    QStringList slider;
++    QList<SettingsField> quickPanel = { order("quickpanel.fixed", "Fixed row", 2, 2, fixed) };
++    for (const SettingsOption &o : quickPanelToggles())
++        if (!fixed.contains(o.id))
++            slider << o.id;
++    quickPanel << order("quickpanel.slider", "Sliding row", 0, quickPanelToggles().size(), slider);
++    for (const SettingsOption &o : quickPanelToggles())
++        quickPanel << toggle("quickpanel.on." + o.id, o.label, !off.contains(o.id));
++    quickPanel << toggle("quickpanel.battery_bottom", "Battery meter at the bottom", true)
++               << toggle("quickpanel.battery_animation", "Battery charge animation", true)
++               << toggle("quickpanel.battery_colored", "Colored battery", false)
++               << choice("quickpanel.particles", "Particle design",
++                         { { "diamonds", "Diamonds" }, { "bubbles", "Bubbles" }, { "logos", "Logos" }, { "flashes", "Flashes" } }, "diamonds");
++
++    return {
++        { "display", "Display", {
++            number("display.brightness", "Brightness", 10, 100, 10, "%"),
++            toggle("display.auto_brightness", "Automatic brightness"),
++            toggle("display.aod", "Always on Display", true),
++            choice("display.burn_in", "Burn-in protection",
++                   { { "off", "Off" }, { "low", "Low" }, { "medium", "Medium" }, { "high", "High" } }),
++            toggle("display.tilt_to_wake", "Tilt to wake"),
++            toggle("display.tap_to_wake", "Tap to wake"),
++        } },
++        { "nightstand", "Nightstand", {
++            toggle("nightstand.enabled", "Enabled", true),
++            toggle("nightstand.aod", "Always on Display", true, "nightstand.enabled"),
++            number("nightstand.brightness", "Brightness", 0, 100, 10, "%", 30, "nightstand.enabled"),
++            number("nightstand.delay", "Delay", 0, 30, 5, "s", 5, "nightstand.enabled"),
++            toggle("nightstand.custom_face", "Custom watchface", false, "nightstand.enabled"),
++            item("nightstand.face", "Watchface", "faces", "002-analog-70s-classic", "nightstand.custom_face"),
++        } },
++        { "quickpanel", "Quick panel", quickPanel },
++        { "sound", "Sound", {
++            number("sound.volume", "Volume", 0, 100, 10, "%"),
++            toggle("sound.mute", "Mute"),
++        } },
++        { "wallpaper", "Wallpaper", { item("wallpaper.current", "Wallpaper", "wallpapers", "system/000-flatmesh.jpg") } },
++        { "face", "Watchface", { item("face.current", "Watchface", "faces", "000-default-digital") } },
++        { "launcher", "Launcher", { choice("launcher.layout", "Launcher", {}, "000-default-horizontal") } },
++        { "time", "Time", {
++            shown("time.now", "Time"),
++            action("time.set", "Set", { { "hour", "int", "Hour", QString(), 0, 23 }, { "minute", "int", "Minute", QString(), 0, 59 } }),
++        } },
++        { "date", "Date", {
++            shown("date.now", "Date"),
++            action("date.set", "Set", { { "year", "int", "Year", QString(), 2000, 2099 }, { "month", "int", "Month", QString(), 1, 12 },
++                                        { "day", "int", "Day", QString(), 1, 31 } }),
++        } },
++        { "units", "Units", {
++            toggle("units.h12", "12-hour format", false),
++            toggle("units.fahrenheit", "Fahrenheit", false),
++        } },
++        { "language", "Language", { choice("language.locale", "Language") } },
++        { "timezone", "Timezone", { item("timezone.name", "Timezone", "zones") } },
++        { "bluetooth", "Bluetooth", {
++            shown("bluetooth.powered", "Bluetooth", SettingsField::Bool),
++            shown("bluetooth.connected", "Connected", SettingsField::Bool),
++        } },
++        { "wifi", "Wi-Fi", {
++            toggle("wifi.powered", "Wi-Fi"),
++            shown("wifi.network", "Network"),
++            action("wifi.connect", "Connect", { network, password }),
++            action("wifi.disconnect", "Disconnect"),
++            action("wifi.forget", "Forget network", { network }, true),
++            action("wifi.autoconnect", "Autoconnect", { network, { "on", "bool", "Autoconnect", QString() } }),
++            action("wifi.hidden", "Hidden network", { { "ssid", "text", "Name", QString(), 1, 32 }, password }),
++        } },
++        { "usb", "USB", {
++            choice("usb.mode", "Mode", { { "charging_only", "Charging only" }, { "developer_mode", "SSH" }, { "adb_mode", "ADB" } }),
++        } },
++        { "power", "Power", {
++            action("power.reboot", "Reboot", {}, true),
++            action("power.off", "Power off", {}, true),
++            action("power.bootloader", "Bootloader", {}, true),
++        } },
++        { "about", "About", {
++            shown("about.os", "Operating system"), shown("about.version", "Version"), shown("about.build", "Build ID"),
++            shown("about.codename", "Codename"), shown("about.hostname", "Host name"), shown("about.serial", "Serial number"),
++            shown("about.screen", "Display size"), shown("about.kernel", "Kernel version"), shown("about.qt", "Qt version"),
++            shown("about.uptime", "Uptime"),
++        } },
++    };
++}
++
++const QList<SettingsPage> &settingsTable()
++{
++    static const QList<SettingsPage> table = makeTable();
++    return table;
++}
++
++const SettingsField *settingsField(const QString &key)
++{
++    static const QHash<QString, const SettingsField *> fields = [] {
++        QHash<QString, const SettingsField *> all;
++        for (const SettingsPage &page : settingsTable())
++            for (const SettingsField &field : page.fields)
++                all[field.key] = &field;
++        return all;
++    }();
++    return fields.value(key);
++}
+diff --git a/src/settingstable.h b/src/settingstable.h
+new file mode 100644
+index 0000000..6a2d842
+--- /dev/null
++++ b/src/settingstable.h
+@@ -0,0 +1,60 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SETTINGSTABLE_H
++#define SETTINGSTABLE_H
++
++#include <QList>
++#include <QString>
++#include <QVariant>
++
++#include "settingsbackend.h"
++
++struct SettingsArgument {
++    QString key, type, label, list;
++    int min = 0, max = 0;
++    bool optional = false;
++};
++
++/* A row of the table that SCHEMA is made of and SET is checked against */
++struct SettingsField {
++    enum Type { Bool, Int, Enum, Order, Text, Item, Action };
++
++    QString key, label;
++    Type type;
++    QVariant def = QVariant();
++    int min = 0, max = 0, step = 1;
++    QString unit = QString();
++    QList<SettingsOption> options = {}; // empty for an enum: the backend knows them
++    QString list = QString();
++    QString condition = QString();
++    bool readOnly = false, confirm = false;
++    QList<SettingsArgument> arguments = {};
++
++    QString typeName() const;
++};
++
++struct SettingsPage {
++    QString id, label;
++    QList<SettingsField> fields;
++};
++
++const QList<SettingsPage> &settingsTable();
++const SettingsField *settingsField(const QString &key);
++const QList<SettingsOption> &quickPanelToggles();
++
++#endif // SETTINGSTABLE_H
+diff --git a/src/settingstime.cpp b/src/settingstime.cpp
+new file mode 100644
+index 0000000..72ed757
+--- /dev/null
++++ b/src/settingstime.cpp
+@@ -0,0 +1,113 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDateTime>
++
++#include "common.h"
++
++#define TIMEDATE "org.freedesktop.timedate1"
++#define TIMEDATE_PATH "/org/freedesktop/timedate1"
++
++// The same as on the watch: the continents, and Zulu
++static bool offered(const QString &zone)
++{
++    static const QStringList regions = { "Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific" };
++    return zone == "Zulu" || (zone.contains('/') && regions.contains(zone.section('/', 0, 0)) && zone.size() <= 128);
++}
++
++void TimeBackend::load()
++{
++    QDBusConnection::systemBus().connect(TIMEDATE, TIMEDATE_PATH, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
++                                         this, SLOT(propertiesChanged(QString, QVariantMap, QStringList)));
++    call(method(TIMEDATE, TIMEDATE_PATH, TIMEDATE, "ListTimezones"), [this](const QDBusMessage &reply) {
++        if (failed(reply) || reply.arguments().isEmpty())
++            return;
++        mZones.clear();
++        for (const QString &zone : reply.arguments().first().toStringList())
++            if (offered(zone))
++                mZones << zone;
++        mZones.sort();
++        call(getProperty(TIMEDATE, TIMEDATE_PATH, TIMEDATE, "Timezone"), [this](const QDBusMessage &reply) {
++            if (!failed(reply))
++                put("timezone.name", variant(reply).toString());
++        });
++    });
++    call(getProperty(TIMEDATE, TIMEDATE_PATH, TIMEDATE, "Timezone"), [this](const QDBusMessage &reply) {
++        if (failed(reply))
++            return;
++        put("time.set", QVariant());
++        put("date.set", QVariant());
++    });
++    refreshClock();
++}
++
++void TimeBackend::unload()
++{
++    QDBusConnection::systemBus().disconnect(TIMEDATE, TIMEDATE_PATH, DBUS_PROPERTIES_IFACE, "PropertiesChanged",
++                                            this, SLOT(propertiesChanged(QString, QVariantMap, QStringList)));
++    mZones.clear();
++}
++
++void TimeBackend::refreshClock()
++{
++    const QDateTime now = QDateTime::currentDateTime();
++    put("time.now", now.toString("HH:mm"));
++    put("date.now", now.toString("yyyy-MM-dd"));
++}
++
++void TimeBackend::propertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &)
++{
++    if (interface == TIMEDATE && values().contains("timezone.name") && changed.contains("Timezone"))
++        put("timezone.name", changed["Timezone"].toString());
++}
++
++bool TimeBackend::items(const QString &list, QList<SettingsItem> *items)
++{
++    if (list != "zones")
++        return false;
++    for (const QString &zone : std::as_const(mZones))
++        *items << SettingsItem { zone, QString(zone).replace('_', ' '), {} };
++    return true;
++}
++
++void TimeBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    if (key == "timezone.name") {
++        call(method(TIMEDATE, TIMEDATE_PATH, TIMEDATE, "SetTimezone", { value.toString(), false }), [=, this](const QDBusMessage &reply) {
++            if (!failed(reply))
++                put(key, value);
++            answer(reply, done);
++        });
++        return;
++    }
++
++    const QVariantMap arguments = value.toMap();
++    QDateTime target = QDateTime::currentDateTime();
++    if (key == "time.set")
++        target.setTime(QTime(arguments["hour"].toInt(), arguments["minute"].toInt()));
++    else
++        target.setDate(QDate(arguments["year"].toInt(), arguments["month"].toInt(), arguments["day"].toInt()));
++    if (!target.isValid())
++        return done("bad_value", QString());
++    call(method(TIMEDATE, TIMEDATE_PATH, TIMEDATE, "SetTime", { qlonglong(target.toMSecsSinceEpoch() * 1000), false, false }),
++         [=, this](const QDBusMessage &reply) {
++             refreshClock();
++             answer(reply, done);
++         });
++}
+diff --git a/src/settingsvolume.cpp b/src/settingsvolume.cpp
+new file mode 100644
+index 0000000..ebf14e8
+--- /dev/null
++++ b/src/settingsvolume.cpp
+@@ -0,0 +1,131 @@
++/*
++ * Copyright (C) 2026 - Jakub Mendyka <jkmendyka@gmail.com>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "settingsbackends.h"
++
++#include <QDBusMessage>
++#include <QDBusObjectPath>
++#include <QDBusVariant>
++
++#include <MDConfItem>
++
++#include "common.h"
++
++#define VOLUME_PATH "/com/meego/mainvolume2"
++#define VOLUME_IFACE "com.Meego.MainVolume2"
++#define CONNECTION "btsyncd-settings-volume"
++#define BEFORE_MUTE "/desktop/asteroid/pre-mute-level"
++
++// Where asteroid-settings and the launcher find PulseAudio
++void VolumeBackend::load()
++{
++    if (!machineHas("Capabilities/HAS_SPEAKER", false))
++        return;
++    mBeforeMute = new MDConfItem(BEFORE_MUTE, this);
++    connect(mBeforeMute, &MDConfItem::valueChanged, this, &VolumeBackend::update);
++
++    const QString address = qEnvironmentVariable("PULSE_DBUS_SERVER");
++    if (!address.isEmpty())
++        return connectTo(address);
++
++    QDBusMessage get = getProperty("org.pulseaudio.Server", "/org/pulseaudio/server_lookup1", "org.PulseAudio.ServerLookup1", "Address");
++    get.setAutoStartService(false);
++    call(get, [this](const QDBusMessage &reply) { connectTo(variant(reply).toString()); }, QDBusConnection::sessionBus());
++}
++
++void VolumeBackend::connectTo(const QString &address)
++{
++    if (address.isEmpty())
++        return;
++
++    QDBusConnection bus = QDBusConnection::connectToPeer(address, CONNECTION);
++    if (!bus.isConnected())
++        return;
++    bus.connect(QString(), VOLUME_PATH, VOLUME_IFACE, "StepsUpdated", this, SLOT(stepsUpdated(uint, uint)));
++    call(method(QString(), "/org/pulseaudio/core1", "org.PulseAudio.Core1", "ListenForSignal",
++                { VOLUME_IFACE ".StepsUpdated", QVariant::fromValue(QList<QDBusObjectPath>()) }), [](const QDBusMessage &) {}, bus);
++    call(method(QString(), VOLUME_PATH, DBUS_PROPERTIES_IFACE, "GetAll", { VOLUME_IFACE }), [this](const QDBusMessage &reply) {
++        if (failed(reply) || reply.arguments().isEmpty())
++            return;
++        const QVariantMap all = qdbus_cast<QVariantMap>(reply.arguments().first());
++        stepsUpdated(all["StepCount"].toUInt(), all["CurrentStep"].toUInt());
++    }, bus);
++}
++
++void VolumeBackend::unload()
++{
++    delete mBeforeMute;
++    mBeforeMute = nullptr;
++    mMax = mStep = 0;
++    QDBusConnection::disconnectFromPeer(CONNECTION);
++}
++
++void VolumeBackend::stepsUpdated(uint count, uint current)
++{
++    if (!mBeforeMute)
++        return;
++    mMax = count > 0 ? count - 1 : 0;
++    mStep = qMin(current, mMax);
++    update();
++}
++
++// The default of the key is what asteroid-settings and the launcher take it for
++static int beforeMute(const MDConfItem *item)
++{
++    return qBound(0, item->value(80).toInt(), 100);
++}
++
++void VolumeBackend::update()
++{
++    // A signal can still be on its way after unload()
++    if (mMax == 0 || !mBeforeMute)
++        return;
++    const int percent = qRound(100.0 * mStep / mMax), before = beforeMute(mBeforeMute);
++    put("sound.volume", qMax(percent, before));
++    put("sound.mute", before > 0);
++}
++
++void VolumeBackend::setPercent(int percent, SettingsDone done)
++{
++    const uint step = uint(qRound(mMax * percent / 100.0));
++    call(method(QString(), VOLUME_PATH, DBUS_PROPERTIES_IFACE, "Set", { VOLUME_IFACE, "CurrentStep", QVariant::fromValue(QDBusVariant(step)) }),
++         [=, this](const QDBusMessage &reply) {
++             if (!failed(reply))
++                 mStep = step;
++             update();
++             answer(reply, done);
++         }, QDBusConnection(CONNECTION));
++}
++
++void VolumeBackend::set(const QString &key, const QVariant &value, SettingsDone done)
++{
++    const int before = beforeMute(mBeforeMute), percent = mMax ? qRound(100.0 * mStep / mMax) : 0;
++
++    if (key == "sound.volume") {
++        mBeforeMute->set(0);
++        setPercent(value.toInt(), done);
++    } else if (value.toBool() == (before > 0)) {
++        done(QString(), QString());
++    } else if (value.toBool()) {
++        // With the volume at 0 there would be nothing to come back to
++        mBeforeMute->set(percent > 0 ? percent : 100);
++        setPercent(0, done);
++    } else {
++        mBeforeMute->set(0);
++        setPercent(before, done);
++    }
++}
+diff --git a/src/wm_cbor.c b/src/wm_cbor.c
+new file mode 100644
+index 0000000..ce1e2d5
+--- /dev/null
++++ b/src/wm_cbor.c
+@@ -0,0 +1,342 @@
++#include "wm_cbor.h"
++
++#include <string.h>
++
++static bool head(const uint8_t **p, const uint8_t *end, unsigned *major, unsigned *info, uint64_t *value)
++{
++    size_t size;
++
++    if (*p == end)
++        return false;
++    *major = **p >> 5;
++    *info = **p & 31;
++    (*p)++;
++    if (*info < 24) {
++        *value = *info;
++        return true;
++    }
++    if (*info > 27)
++        return false;
++    size = (size_t)1 << (*info - 24);
++    if ((size_t)(end - *p) < size)
++        return false;
++    *value = 0;
++    while (size--)
++        *value = *value << 8 | *(*p)++;
++    return true;
++}
++
++/* Reads a value; *p is then behind it, or behind the head of an array or a map */
++static bool value(const uint8_t **p, const uint8_t *end, struct wm_value *v)
++{
++    unsigned major, info;
++    uint64_t n;
++
++    memset(v, 0, sizeof(*v));
++    if (!head(p, end, &major, &info, &n))
++        return false;
++    switch (major) {
++    case 0:
++    case 1:
++        if (n > INT64_MAX)
++            return false;
++        v->type = WM_INT;
++        v->i = major ? -1 - (int64_t)n : (int64_t)n;
++        return true;
++    case 2:
++    case 3:
++        if (n > (size_t)(end - *p))
++            return false;
++        v->type = major == 2 ? WM_BYTES : WM_TEXT;
++        v->s = *p;
++        v->n = (size_t)n;
++        *p += n;
++        return true;
++    case 4:
++    case 5:
++        /* An element takes at least a byte, so a count that passes cannot overflow either */
++        if (n > (size_t)(end - *p) / (major - 3))
++            return false;
++        v->type = major == 4 ? WM_ARRAY : WM_MAP;
++        v->count = (size_t)n;
++        v->in = *p;
++        v->end = end;
++        return true;
++    case 7:
++        if (info < 20 || info > 22)
++            return false;
++        v->type = info == 22 ? WM_NULL : WM_BOOL;
++        v->b = info == 21;
++        return true;
++    default:
++        return false;
++    }
++}
++
++bool wm_utf8(const uint8_t *s, size_t n)
++{
++    const uint8_t *end = s + n;
++
++    while (s < end) {
++        uint32_t c = *s++, least;
++        int more;
++
++        if (c == 0)
++            return false;
++        if (c < 0x80)
++            continue;
++        if (c >= 0xc2 && c <= 0xdf)
++            more = 1, c &= 0x1f, least = 0x80;
++        else if (c >= 0xe0 && c <= 0xef)
++            more = 2, c &= 0x0f, least = 0x800;
++        else if (c >= 0xf0 && c <= 0xf4)
++            more = 3, c &= 0x07, least = 0x10000;
++        else
++            return false;
++        if (end - s < more)
++            return false;
++        while (more--) {
++            if ((*s & 0xc0) != 0x80)
++                return false;
++            c = c << 6 | (*s++ & 0x3f);
++        }
++        if (c < least || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
++            return false;
++    }
++    return true;
++}
++
++static bool same(const struct wm_value *a, const struct wm_value *b)
++{
++    return a->n == b->n && memcmp(a->s, b->s, a->n) == 0;
++}
++
++/* Skips what is inside an array or a map; the bytes were checked before, or are by the caller */
++static bool check(const uint8_t **p, const uint8_t *end, int depth)
++{
++    struct wm_value v, key;
++
++    if (!value(p, end, &v))
++        return false;
++    if (v.type == WM_TEXT)
++        return wm_utf8(v.s, v.n);
++    if (v.type != WM_ARRAY && v.type != WM_MAP)
++        return true;
++    if (depth == WM_CBOR_DEPTH)
++        return false;
++    for (size_t i = 0; i < v.count; i++) {
++        if (v.type == WM_MAP) {
++            if (!value(p, end, &key) || key.type != WM_TEXT || !wm_utf8(key.s, key.n))
++                return false;
++            /* The pairs before this one are checked already */
++            const uint8_t *q = v.in;
++            for (size_t j = 0; j < i; j++) {
++                struct wm_value other;
++                if (!value(&q, end, &other) || same(&other, &key))
++                    return false;
++                struct wm_value skipped;
++                size_t open = 1;
++                while (open--) {
++                    if (!value(&q, end, &skipped))
++                        return false;
++                    if (skipped.type == WM_ARRAY)
++                        open += skipped.count;
++                    else if (skipped.type == WM_MAP)
++                        open += 2 * skipped.count;
++                }
++            }
++        }
++        if (!check(p, end, depth + 1))
++            return false;
++    }
++    return true;
++}
++
++bool wm_cbor_read(const uint8_t *data, size_t size, struct wm_value *map)
++{
++    const uint8_t *p = data, *end = data + size;
++
++    if (size == 0 || !check(&p, end, 0) || p != end)
++        return false;
++    p = data;
++    return value(&p, end, map) && map->type == WM_MAP;
++}
++
++struct wm_iter wm_iter(const struct wm_value *v)
++{
++    struct wm_iter it = { v->in, v->end, 0, v->type == WM_MAP };
++
++    if (v->type == WM_ARRAY || v->type == WM_MAP)
++        it.left = v->count;
++    return it;
++}
++
++bool wm_next(struct wm_iter *it, struct wm_value *key, struct wm_value *v)
++{
++    struct wm_value inner;
++    size_t open = 0;
++
++    if (it->left == 0)
++        return false;
++    it->left--;
++    if (it->map) {
++        if (!value(&it->p, it->end, &inner))
++            return false;
++        if (key)
++            *key = inner;
++    }
++    if (!value(&it->p, it->end, v))
++        return false;
++    if (v->type == WM_ARRAY)
++        open = v->count;
++    else if (v->type == WM_MAP)
++        open = 2 * v->count;
++    while (open--) {
++        if (!value(&it->p, it->end, &inner))
++            return false;
++        if (inner.type == WM_ARRAY)
++            open += inner.count;
++        else if (inner.type == WM_MAP)
++            open += 2 * inner.count;
++    }
++    return true;
++}
++
++bool wm_is(const struct wm_value *text, const char *s)
++{
++    return text->type == WM_TEXT && text->n == strlen(s) && memcmp(text->s, s, text->n) == 0;
++}
++
++bool wm_get(const struct wm_value *map, const char *key, struct wm_value *v)
++{
++    struct wm_iter it = wm_iter(map);
++    struct wm_value k, found;
++
++    if (!it.map)
++        return false;
++    while (wm_next(&it, &k, &found)) {
++        if (wm_is(&k, key)) {
++            *v = found;
++            return true;
++        }
++    }
++    return false;
++}
++
++bool wm_get_bool(const struct wm_value *map, const char *key, bool *b)
++{
++    struct wm_value v;
++
++    if (!wm_get(map, key, &v) || v.type != WM_BOOL)
++        return false;
++    *b = v.b;
++    return true;
++}
++
++bool wm_get_int(const struct wm_value *map, const char *key, int64_t *i)
++{
++    struct wm_value v;
++
++    if (!wm_get(map, key, &v) || v.type != WM_INT)
++        return false;
++    *i = v.i;
++    return true;
++}
++
++bool wm_get_text(const struct wm_value *map, const char *key, const char **s, size_t *n)
++{
++    struct wm_value v;
++
++    if (!wm_get(map, key, &v) || v.type != WM_TEXT)
++        return false;
++    *s = (const char *)v.s;
++    *n = v.n;
++    return true;
++}
++
++bool wm_get_bytes(const struct wm_value *map, const char *key, const uint8_t **s, size_t *n)
++{
++    struct wm_value v;
++
++    if (!wm_get(map, key, &v) || v.type != WM_BYTES)
++        return false;
++    *s = v.s;
++    *n = v.n;
++    return true;
++}
++
++void wm_writer(struct wm_writer *w, uint8_t *buf, size_t cap)
++{
++    w->buf = buf;
++    w->cap = cap;
++    w->len = 0;
++    w->failed = false;
++}
++
++static void put(struct wm_writer *w, const void *s, size_t n)
++{
++    if (w->failed || n > w->cap - w->len) {
++        w->failed = true;
++        return;
++    }
++    if (n)
++        memcpy(w->buf + w->len, s, n);
++    w->len += n;
++}
++
++static void put_head(struct wm_writer *w, unsigned major, uint64_t n)
++{
++    uint8_t b[9];
++    int size = n < 24 ? 0 : n <= 0xff ? 1 : n <= 0xffff ? 2 : n <= 0xffffffff ? 4 : 8;
++
++    b[0] = (uint8_t)(major << 5 | (size == 0 ? n : size == 1 ? 24 : size == 2 ? 25 : size == 4 ? 26 : 27));
++    for (int i = size; i > 0; i--, n >>= 8)
++        b[i] = n & 0xff;
++    put(w, b, 1 + (size_t)size);
++}
++
++void wm_put_null(struct wm_writer *w)
++{
++    put(w, "\xf6", 1);
++}
++
++void wm_put_bool(struct wm_writer *w, bool b)
++{
++    put(w, b ? "\xf5" : "\xf4", 1);
++}
++
++void wm_put_int(struct wm_writer *w, int64_t i)
++{
++    put_head(w, i < 0 ? 1 : 0, (uint64_t)(i < 0 ? -1 - i : i));
++}
++
++void wm_put_bytes(struct wm_writer *w, const void *s, size_t n)
++{
++    put_head(w, 2, n);
++    put(w, s, n);
++}
++
++void wm_put_textn(struct wm_writer *w, const char *s, size_t n)
++{
++    if (!wm_utf8((const uint8_t *)s, n)) {
++        w->failed = true;
++        return;
++    }
++    put_head(w, 3, n);
++    put(w, s, n);
++}
++
++void wm_put_text(struct wm_writer *w, const char *s)
++{
++    wm_put_textn(w, s, strlen(s));
++}
++
++void wm_put_array(struct wm_writer *w, size_t count)
++{
++    put_head(w, 4, count);
++}
++
++void wm_put_map(struct wm_writer *w, size_t pairs)
++{
++    put_head(w, 5, pairs);
++}
+diff --git a/src/wm_cbor.h b/src/wm_cbor.h
+new file mode 100644
+index 0000000..10741a5
+--- /dev/null
++++ b/src/wm_cbor.h
+@@ -0,0 +1,71 @@
++/* The part of CBOR that docs/protocol.md allows. No allocation; a reader points into the caller's bytes. */
++#ifndef WM_CBOR_H
++#define WM_CBOR_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define WM_CBOR_DEPTH 8
++
++enum wm_type { WM_NULL, WM_BOOL, WM_INT, WM_BYTES, WM_TEXT, WM_ARRAY, WM_MAP };
++
++/* Text is not terminated, but holds no NUL. count is the number of elements, or of pairs. */
++struct wm_value {
++    enum wm_type type;
++    bool b;
++    int64_t i;
++    const uint8_t *s;
++    size_t n;
++    size_t count;
++    const uint8_t *in; /* first element */
++    const uint8_t *end;
++};
++
++/* Checks the whole body; only then are the values below it safe to read. *map is the outer map. */
++bool wm_cbor_read(const uint8_t *data, size_t size, struct wm_value *map);
++
++/* Go through the elements of an array or the pairs of a map (key NULL for an array):
++ *     struct wm_iter it = wm_iter(&value);
++ *     while (wm_next(&it, &key, &element)) */
++struct wm_iter {
++    const uint8_t *p, *end;
++    size_t left;
++    bool map;
++};
++struct wm_iter wm_iter(const struct wm_value *v);
++bool wm_next(struct wm_iter *it, struct wm_value *key, struct wm_value *v);
++
++/* False when there is no such key, or (in the typed ones) the value has another type. Outputs are then left alone. */
++bool wm_get(const struct wm_value *map, const char *key, struct wm_value *v);
++bool wm_get_bool(const struct wm_value *map, const char *key, bool *b);
++bool wm_get_int(const struct wm_value *map, const char *key, int64_t *i);
++bool wm_get_text(const struct wm_value *map, const char *key, const char **s, size_t *n);
++bool wm_get_bytes(const struct wm_value *map, const char *key, const uint8_t **s, size_t *n);
++bool wm_is(const struct wm_value *text, const char *s);
++bool wm_utf8(const uint8_t *s, size_t n);
++
++/* Writer into the caller's buffer. Once something does not fit, failed is set and nothing more is written. */
++struct wm_writer {
++    uint8_t *buf;
++    size_t cap, len;
++    bool failed;
++};
++void wm_writer(struct wm_writer *w, uint8_t *buf, size_t cap);
++void wm_put_null(struct wm_writer *w);
++void wm_put_bool(struct wm_writer *w, bool b);
++void wm_put_int(struct wm_writer *w, int64_t i);
++void wm_put_bytes(struct wm_writer *w, const void *s, size_t n);
++void wm_put_text(struct wm_writer *w, const char *s);
++void wm_put_textn(struct wm_writer *w, const char *s, size_t n);
++void wm_put_array(struct wm_writer *w, size_t count);
++void wm_put_map(struct wm_writer *w, size_t pairs);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/wm_frame.c b/src/wm_frame.c
+new file mode 100644
+index 0000000..c8d5350
+--- /dev/null
++++ b/src/wm_frame.c
+@@ -0,0 +1,114 @@
++#include "wm_frame.h"
++
++#include <string.h>
++
++#define FIRST 0x80
++
++void wm_rx_init(struct wm_rx *rx, uint8_t *buf, size_t cap)
++{
++    memset(rx, 0, sizeof(*rx));
++    rx->buf = buf;
++    rx->cap = cap;
++}
++
++void wm_rx_reset(struct wm_rx *rx)
++{
++    rx->open = false;
++    rx->len = 0;
++}
++
++static size_t whole(const struct wm_rx *rx)
++{
++    return WM_HEADER + (size_t)(rx->buf[0] | rx->buf[1] << 8);
++}
++
++int wm_rx_feed(struct wm_rx *rx, const uint8_t *value, size_t n, uint64_t now, struct wm_msg *msg)
++{
++    if (rx->open && now - rx->last > WM_RX_TIMEOUT_MS)
++        wm_rx_reset(rx);
++    if (n < 2 || n > WM_CHUNK_MAX)
++        goto drop;
++
++    uint8_t control = *value++;
++    n--;
++    if (control & FIRST) {
++        wm_rx_reset(rx);
++        if (control != FIRST || n < WM_HEADER || rx->cap < WM_HEADER)
++            goto drop;
++        memcpy(rx->buf, value, WM_HEADER);
++        if (whole(rx) > rx->cap)
++            goto drop;
++        rx->open = true;
++        rx->next = 0;
++    }
++    if (!rx->open || (control & 0x7f) != rx->next || n > whole(rx) - rx->len)
++        goto drop;
++    memcpy(rx->buf + rx->len, value, n);
++    rx->len += n;
++    rx->next = (rx->next + 1) & 0x7f;
++    rx->last = now;
++    if (rx->len < whole(rx))
++        return 0;
++
++    msg->type = rx->buf[2];
++    msg->id = (uint16_t)(rx->buf[3] | rx->buf[4] << 8);
++    msg->body = rx->buf + WM_HEADER;
++    msg->size = rx->len - WM_HEADER;
++    wm_rx_reset(rx);
++    return 1;
++
++drop:
++    wm_rx_reset(rx);
++    return -1;
++}
++
++void wm_header(uint8_t header[WM_HEADER], uint8_t type, uint16_t id, uint16_t size)
++{
++    header[0] = (uint8_t)size;
++    header[1] = (uint8_t)(size >> 8);
++    header[2] = type;
++    header[3] = (uint8_t)id;
++    header[4] = (uint8_t)(id >> 8);
++}
++
++void wm_tx_init(struct wm_tx *tx, const uint8_t *data, size_t size)
++{
++    tx->data = data;
++    tx->size = size;
++    tx->off = 0;
++    tx->next = 0;
++}
++
++size_t wm_tx_next(struct wm_tx *tx, unsigned mtu, uint8_t chunk[WM_CHUNK_MAX])
++{
++    size_t room = mtu < WM_MTU_MIN ? WM_MTU_MIN - 3 : mtu - 3;
++    size_t left = tx->size - tx->off;
++
++    if (left == 0)
++        return 0;
++    if (room > WM_CHUNK_MAX)
++        room = WM_CHUNK_MAX;
++    if (left > room - 1)
++        left = room - 1;
++    chunk[0] = (tx->off == 0 ? FIRST : 0) | tx->next;
++    memcpy(chunk + 1, tx->data + tx->off, left);
++    tx->off += left;
++    tx->next = (tx->next + 1) & 0x7f;
++    return left + 1;
++}
++
++static uint32_t le32(const uint8_t *p)
++{
++    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
++}
++
++bool wm_data_read(const uint8_t *value, size_t n, struct wm_data *data)
++{
++    if (n <= WM_DATA_HEADER || n > WM_CHUNK_MAX)
++        return false;
++    data->transfer = le32(value);
++    data->offset = le32(value + 4);
++    data->bytes = value + WM_DATA_HEADER;
++    data->size = n - WM_DATA_HEADER;
++    return true;
++}
+diff --git a/src/wm_frame.h b/src/wm_frame.h
+new file mode 100644
+index 0000000..fafa3ab
+--- /dev/null
++++ b/src/wm_frame.h
+@@ -0,0 +1,83 @@
++/* Messages cut into the values of a characteristic, as in docs/protocol.md */
++#ifndef WM_FRAME_H
++#define WM_FRAME_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define WM_HEADER 5
++#define WM_CHUNK_MAX 512
++#define WM_MTU_MIN 23
++#define WM_BODY_TO_WATCH 4096
++#define WM_BODY_TO_PHONE 60000
++#define WM_RX_TIMEOUT_MS 10000
++#define WM_DATA_HEADER 8
++
++#define WM_SETTINGS_SERVICE "00002071-0000-0000-0000-00A57E401D05"
++#define WM_SETTINGS_REQUEST "00002001-0000-0000-0000-00A57E401D05"
++#define WM_SETTINGS_RESPONSE "00002002-0000-0000-0000-00A57E401D05"
++#define WM_FILES_SERVICE "00003071-0000-0000-0000-00A57E401D05"
++#define WM_FILES_REQUEST "00003001-0000-0000-0000-00A57E401D05"
++#define WM_FILES_RESPONSE "00003002-0000-0000-0000-00A57E401D05"
++#define WM_FILES_DATA "00003003-0000-0000-0000-00A57E401D05"
++
++enum wm_message {
++    WM_HELLO = 0x01, WM_SCHEMA, WM_SET, WM_ITEMS, WM_PREVIEW,
++    WM_BEGIN = 0x10, WM_STATUS, WM_END, WM_ABORT,
++    WM_LIST = 0x20, WM_INSTALL, WM_REMOVE, WM_RESULT_ACK,
++    WM_CHANGED = 0x40, WM_ACK, WM_PROGRESS, WM_RESULT,
++    WM_REPLY = 0x80, /* added to the request */
++    WM_ERROR = 0xff
++};
++
++struct wm_msg {
++    uint8_t type;
++    uint16_t id;
++    const uint8_t *body; /* valid until the next call with the same receiver */
++    size_t size;
++};
++
++/* buf holds a message, WM_HEADER + body limit */
++struct wm_rx {
++    uint8_t *buf;
++    size_t cap, len;
++    uint8_t next;
++    bool open;
++    uint64_t last;
++};
++void wm_rx_init(struct wm_rx *rx, uint8_t *buf, size_t cap);
++void wm_rx_reset(struct wm_rx *rx);
++/* 1: *msg is complete, 0: not yet, -1: the value was dropped, with the message it belongs to.
++ * now is a monotonic clock in milliseconds. */
++int wm_rx_feed(struct wm_rx *rx, const uint8_t *value, size_t n, uint64_t now, struct wm_msg *msg);
++
++/* Writes the header of a message whose body follows it */
++void wm_header(uint8_t header[WM_HEADER], uint8_t type, uint16_t id, uint16_t size);
++
++/* data is header and body, and stays until the last chunk */
++struct wm_tx {
++    const uint8_t *data;
++    size_t size, off;
++    uint8_t next;
++};
++void wm_tx_init(struct wm_tx *tx, const uint8_t *data, size_t size);
++/* The length of the next chunk, 0 when there is none left. The MTU may change on the way. */
++size_t wm_tx_next(struct wm_tx *tx, unsigned mtu, uint8_t chunk[WM_CHUNK_MAX]);
++
++/* A value of the file data characteristic */
++struct wm_data {
++    uint32_t transfer, offset;
++    const uint8_t *bytes;
++    size_t size;
++};
++bool wm_data_read(const uint8_t *value, size_t n, struct wm_data *data);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+-- 
+2.56.1
+

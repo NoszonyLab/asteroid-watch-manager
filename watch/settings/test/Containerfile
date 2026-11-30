@@ -1,0 +1,5 @@
+# What asteroid-btsyncd and its test need: Qt 6, dconf, and Python for the stubs and the phone
+FROM docker.io/library/debian:trixie
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends qt6-base-dev g++ cmake ninja-build clang pkg-config git \
+    libdconf-dev dconf-service dconf-gsettings-backend dconf-cli libglib2.0-dev dbus dbus-bin python3-dbus python3-gi python3-cbor2 \
+    valgrind qt6-tools-dev qt6-l10n-tools >/dev/null
