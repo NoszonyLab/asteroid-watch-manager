@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../wm_cbor.h"
 #include "../wm_frame.h"
+#include "../wm_stream.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,6 +153,49 @@ static void test_streams(void)
     }
 }
 
+/* In pieces of every length */
+static void test_packets(void)
+{
+    for (size_t i = 0; i < sizeof(packets) / sizeof(*packets); i++) {
+        const char *name = packets[i].name;
+        size_t n;
+        uint8_t *d = hex(packets[i].bytes, &n);
+
+        for (size_t piece = 1; piece <= n; piece = piece < 8 ? piece + 1 : piece * 2 + 1) {
+            struct wm_stream s;
+            struct wm_packet p;
+            int got = 0, r = 0;
+
+            wm_stream_init(&s);
+            for (size_t at = 0; at < n && r >= 0;) {
+                size_t used, part = n - at < piece ? n - at : piece;
+                uint8_t *own = malloc(part);
+                memcpy(own, d + at, part);
+                r = wm_stream_feed(&s, own, part, &used, &p);
+                free(own);
+                CHECK(r < 0 || (used > 0 && used <= part), name);
+                at += used;
+                if (r != 1)
+                    continue;
+                size_t vn = 0;
+                uint8_t *v = got < packets[i].npackets ? hex(packets[i].packets[got].value, &vn) : NULL;
+                CHECK(v && p.service == packets[i].packets[got].service && p.channel == packets[i].packets[got].channel
+                      && p.size == vn && memcmp(p.value, v, vn) == 0, name);
+                uint8_t header[WM_STREAM_HEADER];
+                wm_stream_header(header, p.service, p.channel, p.size);
+                CHECK(p.value == p.whole + WM_STREAM_HEADER && memcmp(header, p.whole, sizeof(header)) == 0, name);
+                free(v);
+                got++;
+            }
+            CHECK(got == packets[i].npackets && (r < 0) == packets[i].refused, name);
+            /* Refused for good */
+            size_t used;
+            CHECK(r >= 0 || wm_stream_feed(&s, (const uint8_t *)"\1\1\1\0a", 5, &used, &p) == -1, name);
+        }
+        free(d);
+    }
+}
+
 static void test_rest(void)
 {
     static const uint8_t body[] = { 0xa1, 0x61, 'v', 0x01 };
@@ -204,6 +248,7 @@ int main(void)
     test_messages();
     test_bodies();
     test_streams();
+    test_packets();
     test_rest();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

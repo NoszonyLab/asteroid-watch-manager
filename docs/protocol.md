@@ -1,11 +1,13 @@
 # Watch manager protocol
 
-Version 1.1. Between AsteroidOS Sync (the phone) and two services on the watch:
+Version 1.2. Between AsteroidOS Sync (the phone) and two services on the watch:
 
 | Service | Process | UUID |
 |---|---|---|
 | Settings | `asteroid-btsyncd` (`ceres`) | `00002071-0000-0000-0000-00A57E401D05` |
 | Files and packages | `watch-packaged` (root) | `00003071-0000-0000-0000-00A57E401D05` |
+
+A computer speaks the same over SSH instead of Bluetooth: [Stream transport](#stream-transport). What is said of the phone holds for it as well.
 
 Integers outside CBOR are little endian.
 
@@ -117,8 +119,10 @@ A phone treats a code it does not know as `failed`.
 - `v` in the reply is the version of the session, the lower of the two.
 - HELLO starts the session, replaces an earlier one and cancels its open requests; a transfer and a job go on. Before it everything else gets `hello`. Events come only in a session.
 - The session ends on disconnect and when notifications are switched off.
-- The watch serves one phone. Writes from another connected one are refused with `org.bluez.Error.NotPermitted`, unless the first one has written nothing
-  for 30 s and has no transfer running.
+- Over Bluetooth the watch serves one phone. Writes from another connected one are refused with `org.bluez.Error.NotPermitted`, unless the first one has written nothing
+  for 30 s and has no transfer running. Beside it computers are served over streams, each in a session of its own with its own request ids.
+- What there is once is shared: one transfer, one job, the settings. A transfer belongs to who began it, and only they get its ACKs. Whoever begins a file less than 10 s after another did something with theirs gets `busy`.
+  PROGRESS and RESULT go to everybody in a session. The result that HELLO shows and RESULT_ACK ends is kept for the side that started the job, the phone or the computers.
 - BlueZ sends a notification to every subscribed phone and tells the watch only when the last one unsubscribes. A phone drops what
   it did not ask for, and a phone that is not served switches notifications off.
 
@@ -316,6 +320,32 @@ the kept result as `result`.
 
 `{"job": int}` → `{}`. A job that is not the kept one: `{}` as well.
 
+## Stream transport
+
+Over a connection that carries bytes in both directions. Everything above holds, with the values of the characteristics in packets:
+
+    packet:   service (u8), channel (u8), length (u16), value
+
+| | |
+|---|---|
+| service | 0 bridge, 1 settings, 2 files |
+| channel | 1 request, 2 response, 3 file data (files only) |
+| length | 1 to 512 |
+
+- The MTU is 515, so that a chunk has at most 512 bytes.
+- The services of the connection are there from its start, as after `StartNotify`. Its end is the disconnect.
+- A packet that is not one of these ends the connection.
+- The watch does not drop responses: it stops reading requests until the responses that wait are read.
+- `window` and `ack` of BEGIN are larger than over Bluetooth.
+
+### Bridge
+
+The command that SSH runs for a computer. Its first packet is of the bridge, channel 2: CBOR `{"bridge": 1, "services": [1, 2]}`, the services that are there.
+Then it passes packets on in both directions and looks at nothing but their headers. A computer sends no packets to service 0.
+It ends when a service closes, after 10 minutes without a packet, and with the connection.
+
+The page `ssh` is not in the SCHEMA of a computer, and its keys and lists are unknown there.
+
 ## Limits
 
 | | |
@@ -324,7 +354,7 @@ the kept result as `result`.
 | body to the watch / to the phone | 4096 / 60000 bytes |
 | open requests per service | 4 |
 | package / wallpaper | 64 MiB / 8 MiB |
-| window / ACK distance | 16384 / 4096 bytes |
+| window / ACK distance | 16384 / 4096 bytes, over a stream 65536 / 16384 |
 | battery for INSTALL and REMOVE | 15 %, or on the charger |
 | reply | 10 s, END 20 s |
 | unfinished message | 10 s |
@@ -338,8 +368,9 @@ Anything else raises the major version, the number in HELLO. Changes are agreed 
 - 1.0: first version.
 - 1.0, clarified: END can be repeated, `job` of `busy`, ids of wallpapers, `min` of `order`, what SET of one key does to others, keys without CHANGED, ABORT of a transfer that is gone, scans, two phones, what INSTALL checks when.
 - 1.1: page `ssh`, lists `sshaccounts` and `sshkeys`, codes `bad_key`, `weak_key`, `private_key`, `exists`, `full`.
+- 1.2: stream transport; sessions beside that of the phone.
 
 ## Test vectors
 
 [`test/vectors/`](../test/vectors): `vectors.json` from `make-vectors.py`. `messages` go both ways between the parts and the bytes, with the chunks for an MTU;
-`bodies_bad` and `streams` are what a receiver has to refuse and to survive; `data` are values of the file data characteristic.
+`bodies_bad` and `streams` are what a receiver has to refuse and to survive; `data` are values of the file data characteristic, `packets` what comes out of a stream.

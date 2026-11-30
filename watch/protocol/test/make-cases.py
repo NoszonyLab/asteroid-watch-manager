@@ -46,4 +46,8 @@ for s in v["streams"]:
 print("};\nstatic const struct { uint32_t transfer, offset; const char *bytes, *value; } datas[] = {")
 for d in v["data"]:
     print(f'{{ {d["transfer"]}u, {d["offset"]}u, "{d["bytes"]}", "{d["value"]}" }},')
+print("};\nstatic const struct { const char *name, *bytes; bool refused; int npackets; struct { unsigned service, channel; const char *value; } packets[4]; } packets[] = {")
+for p in v["packets"]:
+    print(f'{{ {text(p["name"])}, "{p["bytes"]}", {"true" if p["refused"] else "false"}, {len(p["packets"])}, '
+          f'{{ {", ".join("{ %d, %d, %s }" % (q["service"], q["channel"], chr(34) + q["value"] + chr(34)) for q in p["packets"]) or "{ 0, 0, 0 }"} }} }},')
 print("};")

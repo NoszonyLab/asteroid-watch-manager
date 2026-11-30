@@ -5,8 +5,8 @@ SAN = -fsanitize=address,undefined -fno-sanitize-recover=all
 BUILD ?= build
 FUZZ_SECONDS ?= 60
 VECTORS = ../../test/vectors/vectors.json
-SRC = wm_cbor.c wm_frame.c
-DEPS = $(SRC) wm_cbor.h wm_frame.h
+SRC = wm_cbor.c wm_frame.c wm_stream.c
+DEPS = $(SRC) wm_cbor.h wm_frame.h wm_stream.h
 
 check: $(BUILD)/test
 	$(BUILD)/test

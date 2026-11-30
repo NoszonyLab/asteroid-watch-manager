@@ -10,5 +10,6 @@ out = pathlib.Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 seeds = [b"".join(len(c := bytes.fromhex(h)).to_bytes(2, "little") + b"\0" + c for h in m["chunks"]) for m in v["messages"] + v["streams"]]
 seeds += [bytes.fromhex(b["cbor"]) for b in v["bodies_ok"] + v["bodies_bad"]] + [bytes.fromhex(m["message"])[5:] for m in v["messages"]]
+seeds += [bytes.fromhex(p["bytes"]) for p in v["packets"]]
 for i, seed in enumerate(seeds):
     (out / f"{i:03}").write_bytes(seed)

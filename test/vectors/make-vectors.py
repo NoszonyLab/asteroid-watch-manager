@@ -186,8 +186,37 @@ def streams():
     ]
 
 
+def packet(service, channel, value):
+    return struct.pack("<BBH", service, channel, len(value)) + value
+
+
+# Service, channel and value of the packets that come out before the stream ends or is refused
+def packets():
+    hello = chunks(message(0x01, 1, cbor({"v": 1})), 515)[0]
+    data = struct.pack("<II", 1, 0) + b"x" * 504
+    greeting = cbor({"bridge": 1, "services": [1, 2]})
+    both = [(1, 1, hello), (2, 3, data)]
+    raw = b"".join(packet(*p) for p in both)
+    return [
+        ("greeting", packet(0, 2, greeting), [(0, 2, greeting)], True),
+        ("two", raw, both, True),
+        ("longest", packet(2, 3, data), both[1:], True),
+        ("shortest", packet(1, 2, b"a"), [(1, 2, b"a")], True),
+        ("torn header", raw + b"\x01\x01\x05", both, True),
+        ("torn value", raw[:-1], both[:1], True),
+        ("no value", raw + packet(1, 1, b"") + raw, both, False),
+        ("value above 512", packet(1, 1, b"x" * 513), [], False),
+        ("service 3", raw + packet(3, 1, b"a"), both, False),
+        ("channel 0", packet(1, 0, b"a"), [], False),
+        ("channel 4", packet(1, 4, b"a"), [], False),
+        ("data of the settings", packet(1, 3, b"a"), [], False),
+        ("data of the bridge", packet(0, 3, b"a"), [], False),
+        ("text", b"Last login: today\r\n", [], False),
+    ]
+
+
 def main():
-    out = {"version": "1.1", "messages": [], "bodies_ok": [], "bodies_bad": [], "streams": [], "data": []}
+    out = {"version": "1.2", "messages": [], "bodies_ok": [], "bodies_bad": [], "streams": [], "data": [], "packets": []}
     for service, direction, name, kind, ident, body in MESSAGES:
         data = message(kind, ident, cbor(body))
         for mtu in (23, 517) if len(data) < 600 else (517,):
@@ -199,6 +228,9 @@ def main():
     for transfer, offset, data in ((1, 0, bytes(range(16))), (0xFFFFFFFF, 324000, b"\xff" * 504)):
         out["data"].append({"transfer": transfer, "offset": offset, "bytes": data.hex(),
                             "value": (struct.pack("<II", transfer, offset) + data).hex()})
+    for name, stream, read, whole in packets():
+        out["packets"].append({"name": name, "bytes": stream.hex(), "refused": not whole,
+                               "packets": [{"service": s, "channel": c, "value": v.hex()} for s, c, v in read]})
     text = json.dumps(out, indent=1, ensure_ascii=False) + "\n"
     pathlib.Path(__file__).with_name("vectors.json").write_text(text, encoding="utf-8")
 

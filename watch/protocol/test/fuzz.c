@@ -2,6 +2,7 @@
 /* A stream of values: length (u16), time step (u8), bytes. What comes out whole is read, written again and compared. */
 #include "../wm_cbor.h"
 #include "../wm_frame.h"
+#include "../wm_stream.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,24 @@ static void body(const uint8_t *data, size_t size)
     free(b);
 }
 
+static void stream(const uint8_t *data, size_t size)
+{
+    struct wm_stream s;
+    struct wm_packet p;
+    size_t used, piece = size ? data[0] % 64 + 1u : 1;
+    int r = 0;
+
+    wm_stream_init(&s);
+    for (size_t at = 0; at < size && r >= 0; at += used) {
+        size_t n = size - at < piece ? size - at : piece;
+        r = wm_stream_feed(&s, data + at, n, &used, &p);
+        if (r >= 0 && (used == 0 || used > n))
+            abort();
+        if (r == 1 && (p.size < 1 || p.size > WM_CHUNK_MAX || p.service > WM_FILES || memcmp(p.value, p.whole + WM_STREAM_HEADER, p.size)))
+            abort();
+    }
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -69,6 +88,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint64_t now = 0;
 
     body(data, size);
+    stream(data, size);
     wm_rx_init(&rx, buf, CAP);
     while (size >= 3) {
         size_t n = data[0] | (data[1] & 3) << 8;
