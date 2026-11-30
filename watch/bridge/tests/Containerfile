@@ -1,0 +1,4 @@
+# The image of watch/settings/test with what else it takes: systemd, sshd and what watch-packaged is built with
+FROM localhost/wm-set-dev
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd libpam-systemd dbus-user-session openssh-server openssh-client \
+    sudo make libsystemd-dev libarchive-dev procps >/dev/null && rm -f /etc/ssh/ssh_host_* && systemctl mask ssh.service

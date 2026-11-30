@@ -49,6 +49,8 @@ sed -i -e "s,^prefix=.*,prefix=$prefix," -e 's,^includedir=/usr,includedir=${pre
 root=$sdk_work/root-btsyncd
 PKG_CONFIG_PATH=$dev/usr/lib/pkgconfig:$PKG_CONFIG_PATH LDFLAGS="$LDFLAGS -L$dev/usr/lib -Wl,-rpath-link,$dev/usr/lib" \
     sdk_cmake "$sdk_work/btsyncd" "$sdk_work/build-btsyncd" "$root"
+# For watch-bridge, in a package of its own
+rm "$root/usr/libexec/watch-settings"
 install -Dm 644 -t "$root/usr/lib/systemd/user" .github/packages/asteroid-btsyncd.service
 install -d "$root/usr/lib/systemd/user/default.target.wants"
 ln -s ../asteroid-btsyncd.service "$root/usr/lib/systemd/user/default.target.wants/asteroid-btsyncd.service"

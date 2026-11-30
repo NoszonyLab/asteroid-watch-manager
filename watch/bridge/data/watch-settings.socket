@@ -1,0 +1,11 @@
+# For a computer, through watch-bridge. The group is that of the directory.
+[Unit]
+Description=Settings of the watch for a computer
+ConditionUser=ceres
+
+[Socket]
+ListenStream=/run/watch-manager/settings
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes

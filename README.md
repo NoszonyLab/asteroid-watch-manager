@@ -9,7 +9,7 @@ side; the phone's is in a [fork of AsteroidOSSync](https://github.com/NoszonyLab
 
 > **A paired phone is root on the watch.** With `watch-packaged` installed, every phone that is paired installs and
 > removes packages with scripts that run as root, and so does every app on that phone that may use Bluetooth. Nothing is
-> asked on the watch. Pair only your own phone.
+> asked on the watch. Pair only your own phone. A computer with a key for `watch-bridge` is root in the same way.
 
 ## Requirements
 
@@ -65,6 +65,7 @@ acknowledgements of our own, and go on where a broken connection left them. The 
 | [`watch/protocol`](watch/protocol) | framing and CBOR, shared by both services |
 | [`watch/settings`](watch/settings) | the patch for `asteroid-btsyncd` |
 | [`watch/packaged`](watch/packaged) | `watch-packaged` |
+| [`watch/bridge`](watch/bridge) | `watch-bridge`, for a computer |
 | [`test/vectors`](test/vectors) | test vectors of the protocol |
 | [`layer`](layer) | Yocto layer |
 
@@ -73,13 +74,13 @@ acknowledgements of our own, and go on where a broken connection left them. The 
 Add `layer/` to `bblayers.conf` of an AsteroidOS build and run:
 
 ```sh
-bitbake watch-packaged asteroid-btsyncd
+bitbake watch-packaged asteroid-btsyncd watch-bridge
 ```
 
-The recipe of `watch-packaged` builds the last commit on `main`. The packages are in `tmp/deploy/ipk/`. Those of the
-releases are built by `.github/package.sh` with the SDK.
+The recipes of `watch-packaged` and `watch-bridge` build the last commit on `main`. The packages are in `tmp/deploy/ipk/`.
+Those of the releases are built by `.github/package.sh` with the SDK.
 
-Tests: `make check` in `watch/protocol` and `watch/packaged`, `check.sh` in `watch/settings`.
+Tests: `make check` in `watch/protocol`, `watch/packaged` and `watch/bridge`, `check.sh` in `watch/settings`.
 
 ## License
 

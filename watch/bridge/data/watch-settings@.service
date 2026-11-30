@@ -1,0 +1,12 @@
+[Unit]
+Description=Settings of the watch for a computer
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/libexec/watch-settings
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+MemoryMax=64M
+TasksMax=16

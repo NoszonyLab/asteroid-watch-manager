@@ -1,0 +1,28 @@
+#!/bin/sh
+# For the scripts of the package: the sockets come and go, and watch-packaged with them. It takes its
+# socket when it starts, and a socket is not started under a service that runs.
+[ -d /run/systemd/system ] || exit 0
+# At the latest they come with the next start of the watch
+user() { timeout 30 systemctl --user -M ceres@ "$@" || true; }
+case $1 in
+start)
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/watch-bridge.conf
+    systemctl daemon-reload
+    systemctl stop watch-packaged.service watch-packaged.socket
+    # Several packages in a short time are no fault of it
+    systemctl reset-failed watch-packaged.service watch-packaged.socket 2>/dev/null
+    systemctl start watch-packaged.socket watch-packaged.service
+    user daemon-reload
+    user reset-failed watch-settings.socket 2>/dev/null
+    user restart watch-settings.socket
+    # The keys of before
+    [ ! -x /usr/libexec/fresh-ssh ] || /usr/libexec/fresh-ssh apply || true
+    ;;
+stop)
+    user stop watch-settings.socket
+    # It starts again without the socket, when that is gone
+    systemctl stop watch-packaged.service watch-packaged.socket
+    systemctl reset-failed watch-packaged.service watch-packaged.socket 2>/dev/null
+    ;;
+esac
+exit 0
