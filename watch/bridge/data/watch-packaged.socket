@@ -1,0 +1,14 @@
+# For a computer, through watch-bridge; watch-packaged takes it when it starts
+[Unit]
+Description=Files and packages from a computer
+
+[Socket]
+ListenStream=/run/watch-manager-files/socket
+SocketUser=root
+SocketGroup=watchman
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

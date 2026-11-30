@@ -28,6 +28,8 @@ public:
     bool present() const { return size > 0; }
     bool complete() const { return present() && done; }
     bool running(uint64_t now) const { return present() && !done && lastData && now - lastData < 10000; }
+    // Somebody is at it
+    bool recent(uint64_t now) const { return present() && !used && now - lastUse < 10000; }
     uint64_t expiry() const { return present() ? lastUse + 600000 : 0; }
 
     uint32_t transfer() const { return id; }

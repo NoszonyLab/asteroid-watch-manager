@@ -1,10 +1,11 @@
 # watch-packaged
 
 Files and packages from the phone, over GATT: the service `00003071` of [`docs/protocol.md`](../../docs/protocol.md).
+From a computer the same over a Unix socket, which [`watch-bridge`](../bridge) brings.
 
 | Program | Runs as | Does |
 |---|---|---|
-| `watch-packaged` | root without capabilities, always | the GATT service, receives files, checks |
+| `watch-packaged` | root without capabilities, always | the GATT service, the socket, receives files, checks |
 | `watch-package-job` | root, during a job | `opkg install` or `opkg remove`, the result |
 | `watch-wallpaper` | `ceres`, for a moment | saves a picture in the user's folder of wallpapers |
 
@@ -37,14 +38,14 @@ The limits below are against mistakes, in this code and in what it reads before 
 | no capabilities, `NoNewPrivileges` | it needs none: what it reads is readable, what it writes is its own |
 | `/var/lib/watch-packaged`, `/run/watch-packaged` | the received file and the job; the name of a wallpaper |
 | everything else read-only, `/home` hidden | `/var/lib/opkg`, `/etc/opkg`, `.desktop` files, the battery and the screen in `/sys` are only read |
-| `AF_UNIX`, no network | the system bus |
+| `AF_UNIX`, no network | the system bus, the socket it is given |
 | `@system-service` without `@privileged` and `@resources` | it receives bytes, writes files and reads archives |
 
 The last row needs a systemd with seccomp (`systemctl --version` shows `+SECCOMP`); without it `SystemCallFilter`
 and the other settings made of seccomp filters (`RestrictAddressFamilies`, `MemoryDenyWriteExecute`, `RestrictNamespaces`
 and the like) have no effect. The capabilities, the read-only file system, the hidden `/home` and the missing network do not depend on it.
 
-It has no name on the bus and no methods for anybody but BlueZ, so a program of the user cannot ask it for anything.
+It has no name on the bus and no methods for anybody but BlueZ, and the socket is for root and the user of the bridge, so a program of the user cannot ask it for anything.
 
 `watch-package-job` is not limited: scripts of packages enable units, add users, load modules. Nothing of it
 comes from the phone but the package and the name of one; there is no shell in between.

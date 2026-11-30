@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A phone that sends anything: the first byte of a piece says what it is, the second how long
+// A phone and a computer that send anything: the first byte of a piece says what it is, the second how long
 #include "server.h"
 #include <cstdlib>
 #include <filesystem>
@@ -50,8 +50,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     config.runtime = dir + "/run";
     config.maxPackage = config.maxWallpaper = 4096;
     auto server = std::make_unique<Server>(host, config);
+    auto computer = [&host] { return std::make_unique<Client>(Client::Computer, [&host](const uint8_t *chunk, size_t n) { host.notify(chunk, n); }); };
+    auto desk = computer();
+    server->attach(*desk);
     const uint8_t hello[] = {0x80, 4, 0, 1, 1, 0, 0xa1, 0x61, 'v', 1};
     server->request("/a", 517, hello, sizeof(hello));
+    server->request(*desk, hello, sizeof(hello));
     while (size >= 2) {
         uint8_t what = data[0];
         size_t n = std::min<size_t>(data[1] + (what & 0x80 ? 256 : 0), size - 2);
@@ -72,19 +76,31 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             wm_tx tx;
             wm_tx_init(&tx, message, WM_HEADER + n - 1);
             uint8_t chunk[WM_CHUNK_MAX];
-            while (size_t c = wm_tx_next(&tx, 517, chunk))
-                server->request("/a", 517, chunk, c);
+            while (size_t c = wm_tx_next(&tx, 517, chunk)) {
+                if (what & 16)
+                    server->request(*desk, chunk, c);
+                else
+                    server->request("/a", 517, chunk, c);
+            }
             break;
         }
         case 3:
-            server->data("/a", 517, p, std::min<size_t>(n, WM_CHUNK_MAX));
+            if (what & 16)
+                server->data(*desk, p, std::min<size_t>(n, WM_CHUNK_MAX));
+            else
+                server->data("/a", 517, p, std::min<size_t>(n, WM_CHUNK_MAX));
             break;
         case 4:
             host.time += 100 * n;
             server->tick();
             break;
         case 5:
-            if (what & 8)
+            if (what & 16) {
+                server->detach(*desk);
+                desk = computer();
+                server->attach(*desk);
+                server->request(*desk, hello, sizeof(hello));
+            } else if (what & 8)
                 server->disconnected("/a");
             else
                 server->jobChanged();
@@ -99,6 +115,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 7:
             host.units.clear();
             server = std::make_unique<Server>(host, config);
+            desk = computer();
+            server->attach(*desk);
             break;
         }
     }

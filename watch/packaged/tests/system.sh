@@ -18,6 +18,8 @@ for kind in plain san; do
     $engine exec "$c" bash -euc '
         until systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"; do sleep 0.2; done
         useradd -m ceres
+        useradd -r -M -s /bin/sh watchman
+        cp ../../bridge/data/watch-packaged.socket /usr/lib/systemd/system/
         cp bluez.conf /etc/dbus-1/system.d/
         make -s -C .. install
         if [ '$kind' = san ]; then

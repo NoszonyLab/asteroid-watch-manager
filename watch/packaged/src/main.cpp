@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// watch-packaged: the GATT service for files and packages of the watch manager,
-// registered in BlueZ for as long as the process runs. docs/protocol.md
+// watch-packaged: the service for files and packages of the watch manager, over GATT,
+// registered in BlueZ for as long as the process runs, and on a Unix socket. docs/protocol.md
 #include "server.h"
+#include "streams.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -58,6 +59,9 @@ public:
             return failed(config.state.c_str(), r);
         Server s(*this, config);
         server = &s;
+        Streams streams(event, s, [this] { schedule(); });
+        if ((r = sd_listen_fds(1)) < 0 || (r && (r = streams.listen(SD_LISTEN_FDS_START, "watchman")) < 0))
+            return failed("socket", r);
         setOwner(ownerOf(bluez));
         sd_notify(0, "READY=1");
         schedule();

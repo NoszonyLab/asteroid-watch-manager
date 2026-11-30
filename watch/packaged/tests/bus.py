@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The whole thing under systemd, with the opkg of the watch and a BlueZ and a phone made here.
 Root in a throwaway container that runs systemd; see system.sh."""
-import hashlib, os, pwd, struct, subprocess, sys, time
+import hashlib, os, pwd, socket, struct, subprocess, sys, time
 import cbor2, dbus, dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
@@ -12,7 +12,7 @@ DBusGMainLoop(set_as_default=True)
 bus = dbus.SystemBus()
 context = GLib.MainContext.default()
 MTU = 517
-STATE = "/var/lib/watch-packaged"
+STATE, SOCKET = "/var/lib/watch-packaged", "/run/watch-manager-files/socket"
 
 
 def wait(what, timeout=30):
@@ -100,7 +100,9 @@ class Phone:
         return done[0] and done[0].get_dbus_name()
 
     def changed(self, interface, changed, invalid):
-        value = bytes(changed["Value"])
+        self.chunk(bytes(changed["Value"]))
+
+    def chunk(self, value):
         if value[0] & 0x80:
             self.part = b""
         self.part += value[1:]
@@ -162,6 +164,50 @@ class Phone:
         assert r["job"] == job, r
         assert self.ask(0x23, {"job": job}) == {}
         return r
+
+
+class Desk(Phone):
+    """A computer on the socket"""
+
+    def __init__(self):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(SOCKET)
+        self.inbox, self.part, self.id, self.bytes, self.closed = [], b"", 0, b"", False
+
+    def packet(self, channel, value, service=2):
+        self.socket.sendall(struct.pack("<BBH", service, channel, len(value)) + value)
+
+    def write(self, char, value):
+        self.packet({"3001": 1, "3003": 3}[char], value)
+
+    def pump(self):
+        try:
+            data = self.socket.recv(65536, socket.MSG_DONTWAIT)
+            self.closed = self.closed or not data
+        except BlockingIOError:
+            return
+        except ConnectionResetError:
+            self.closed = True
+            return
+        self.bytes += data
+        while len(self.bytes) >= 4:
+            service, channel, size = struct.unpack("<BBH", self.bytes[:4])
+            assert service == 2 and channel == 2 and 1 <= size <= 512
+            if len(self.bytes) < 4 + size:
+                break
+            value, self.bytes = self.bytes[4:4 + size], self.bytes[4 + size:]
+            self.chunk(value)
+
+    def get(self, kind, number=0, timeout=30):
+        found = lambda: self.pump() or [m for m in self.inbox if m[0] in (kind, 0xff) and m[1] == number]
+        wait(found, timeout)
+        m = found()[0]
+        self.inbox.remove(m)
+        return m[2]
+
+    def gone(self):
+        wait(lambda: self.pump() or self.closed)
+        return True
 
 
 def systemctl(*args):
@@ -338,6 +384,118 @@ before = os.listdir("/etc")
 assert phone.finish("wallpaper", b"\xff\xd8\xff" + os.urandom(1000))["code"] == "io"
 assert os.listdir("/etc") == before
 os.unlink(os.path.dirname(file))
+
+# Computers beside the phone
+import stat
+s = os.stat(SOCKET)
+assert stat.S_IMODE(s.st_mode) == 0o660 and s.st_uid == 0 and s.st_gid == pwd.getpwnam("watchman").pw_gid
+def connects(user):
+    return subprocess.run(["sudo", "-u", user, "python3", "-c", f"""
+import socket; s = socket.socket(socket.AF_UNIX); s.connect("{SOCKET}")
+s.sendall(bytes([2, 1, 10, 0, 128, 4, 0, 1, 1, 0, 161, 97, 118, 1])); s.settimeout(3); raise SystemExit(not s.recv(1))"""], stderr=subprocess.DEVNULL).returncode == 0
+assert connects("watchman") and connects("root") and not connects("ceres") and not connects("nobody")
+# The mode is not the only lock
+os.chmod(SOCKET, 0o666)
+assert connects("watchman") and not connects("ceres") and not connects("nobody")
+os.chmod(SOCKET, 0o660)
+desk, other = Desk(), Desk()
+assert desk.ask(0x20, {})["code"] == "hello" and desk.hello()["v"] == other.hello()["v"] == 1
+content = open(make("desk", size=300000), "rb").read()
+time.sleep(10.5)  # the phone was at a file a moment ago
+begin = desk.upload("package", content, stop=504 * 200)
+assert begin["window"] == 65536 and begin["ack"] == 16384
+assert phone.ask(0x10, {"kind": "package", "name": "x", "size": 9, "sha256": bytes(32)})["code"] == "busy"
+assert other.ask(0x11, {"transfer": begin["transfer"]})["code"] == "not_found"
+# It breaks and goes on in another connection
+desk.socket.close()
+desk = Desk()
+desk.hello()
+assert desk.upload("package", content)["offset"] == 504 * 200
+begin = desk.ask(0x10, {"kind": "package", "name": "x", "size": len(content), "sha256": hashlib.sha256(content).digest()})
+assert desk.ask(0x12, {"transfer": begin["transfer"]}) == {}
+job = desk.ask(0x21, {"sha256": hashlib.sha256(content).digest()})["job"]
+r = desk.get(0x43)
+assert r["ok"] and r["job"] == job, r
+assert other.get(0x43) == r and phone.get(0x43) == r
+assert desk.ask(0x23, {"job": job}) == {}
+assert "result" not in phone.hello()
+# Other packets end it
+for bad in (b"\x01\x01\x01\x00a", b"\x00\x02\x01\x00a", b"\x02\x02\x01\x00a", b"\x02\x01\x00\x00", b"\x02\x01\x01\x02", b"GET / HTTP/1.1\r\n"):
+    d = Desk()
+    d.socket.sendall(bad)
+    assert d.gone()
+# Who asks and does not read is not read either, and costs nobody else
+d = Desk()
+d.hello()
+request = struct.pack("<HBH", 1, 0x20, 1) + b"\xa0"
+d.socket.setblocking(False)
+sent = 0
+try:
+    while sent < 20_000_000:
+        sent += d.socket.send((struct.pack("<BBH", 2, 1, 7) + b"\x80" + request) * 100)
+except BlockingIOError:
+    pass
+assert sent < 20_000_000
+assert desk.ask(0x20, {})["more"] is False and "packages" in phone.ask(0x20, {})
+# Nor does who reads, and asks and asks: the others wait for one of its requests, not for all
+import statistics, threading
+for c in (other, d):
+    c.socket.close()
+time.sleep(0.3)
+flood, going = (struct.pack("<BBH", 2, 1, 7) + b"\x80" + request) * 600, True
+def forever(what):
+    try:
+        while going:
+            what()
+    except OSError:
+        pass
+asking = [Desk(), Desk()]
+threads = []
+for d in asking:
+    d.hello()
+    d.socket.setblocking(True)
+    threads += [threading.Thread(target=forever, args=(what,), daemon=True)
+                for what in (lambda d=d: d.socket.recv(65536), lambda d=d: d.socket.sendall(flood))]
+for t in threads:
+    t.start()
+time.sleep(0.5)
+newer = Desk()
+took = []
+for i in range(40):
+    for c in (desk, newer, phone):
+        start = time.monotonic()
+        assert c.hello()["v"] == 1
+        took.append(time.monotonic() - start)
+assert statistics.median(took) < 0.02, sorted(took)
+newer.socket.close()
+going = False
+for d in asking:
+    d.socket.shutdown(socket.SHUT_RDWR)
+for t in threads:
+    t.join(5)
+for d in asking:
+    d.socket.close()
+# What was asked for is done, also when who asked goes without a word of the answers
+for gone in (socket.SHUT_WR, None):
+    time.sleep(0.3)
+    d = Desk()
+    d.hello()
+    content = os.urandom(5000)
+    begin = d.ask(0x10, {"kind": "package", "name": "x", "size": 5000, "sha256": hashlib.sha256(content).digest()})
+    d.data(begin["transfer"], 0, content[:504])
+    body = cbor2.dumps({"transfer": begin["transfer"]})
+    d.socket.sendall((struct.pack("<BBH", 2, 1, 7) + b"\x80" + request) * 300 + struct.pack("<BBH", 2, 1, 6 + len(body)) + b"\x80" + struct.pack("<HBH", len(body), 0x13, 9) + body)
+    d.socket.shutdown(gone) if gone is not None else d.socket.close()
+    wait(lambda: (gone is not None and d.pump()) or not os.path.exists(STATE + "/data"), 5)
+    if gone is not None:
+        assert d.gone()
+# No more than four
+five = [Desk() for i in range(4)]
+assert five[-1].gone()
+for d in five + [d]:
+    d.socket.close()
+time.sleep(0.3)
+assert desk.hello()["v"] == 1 and Desk().hello()["v"] == 1
 
 # BlueZ restarts
 bluez.app = None

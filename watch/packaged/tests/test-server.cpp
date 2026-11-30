@@ -2,6 +2,7 @@
 // The protocol with a phone made of wm_frame and wm_cbor, a clock that stands still and units that end when told
 #include "test.h"
 #include "server.h"
+#include "wm_stream.h"
 #include <cstring>
 #include <memory>
 
@@ -571,6 +572,212 @@ static void testGarbage()
     s.hello();
 }
 
+// A computer on a stream: the parts of Phone that make messages, with a client of its own
+struct Desk : Phone {
+    Setup &s;
+    Client client;
+    explicit Desk(Setup &setup)
+        : s(setup), client(Client::Computer, [this](const uint8_t *chunk, size_t n) { notify(chunk, n); })
+    {
+        mtu = WM_STREAM_MTU;
+        time = s.phone.time;
+        s.server->attach(client);
+    }
+    ~Desk() { s.server->detach(client); }
+    uint16_t send(uint8_t type, const std::function<void(Writer &)> &body, uint16_t id)
+    {
+        uint8_t message[WM_HEADER + WM_BODY_TO_WATCH], chunk[WM_CHUNK_MAX];
+        Writer w;
+        wm_writer(&w, message + WM_HEADER, WM_BODY_TO_WATCH);
+        body(w);
+        wm_header(message, type, id, w.len);
+        wm_tx tx;
+        wm_tx_init(&tx, message, WM_HEADER + w.len);
+        while (size_t n = wm_tx_next(&tx, mtu, chunk))
+            s.server->request(client, chunk, n);
+        return id;
+    }
+    Message ask(uint8_t type, const std::function<void(Writer &)> &body, uint16_t id = 1)
+    {
+        send(type, body, id);
+        Message m = take();
+        EQUAL(m.id, id);
+        return m;
+    }
+    std::string code(uint8_t type, const std::function<void(Writer &)> &body)
+    {
+        Message m = ask(type, body);
+        return m.type == WM_ERROR ? m.text("code") : "ok";
+    }
+    void data(uint32_t transfer, uint32_t offset, const std::string &bytes)
+    {
+        std::vector<uint8_t> value(8);
+        for (int i = 0; i < 4; i++) {
+            value[i] = transfer >> 8 * i;
+            value[4 + i] = offset >> 8 * i;
+        }
+        value.insert(value.end(), bytes.begin(), bytes.end());
+        s.server->data(client, value.data(), value.size());
+    }
+};
+
+static void testClients()
+{
+    Setup s;
+    s.hello();
+    Desk a(s), b(s);
+
+    // Sessions of their own, also with the same ids
+    EQUAL(a.code(WM_LIST, empty), "hello");
+    EQUAL(a.code(WM_HELLO, helloBody), "ok");
+    EQUAL(b.code(WM_LIST, empty), "hello");
+    EQUAL(b.code(WM_HELLO, helloBody), "ok");
+    EQUAL(s.phone.code(WM_LIST, empty), "ok");
+    CHECK(a.in.empty() && b.in.empty() && s.phone.in.empty());
+
+    // A message of one is not mixed with that of another
+    const uint8_t torn[] = {0x80, 4, 0, WM_HELLO, 9, 0, 0xa1};
+    s.server->request(a.client, torn, sizeof(torn));
+    EQUAL(b.code(WM_LIST, empty), "ok");
+    const uint8_t rest[] = {0x01, 0x61, 'v', 1};
+    s.server->request(a.client, rest, sizeof(rest));
+    auto m = a.take();
+    CHECK(m.type == WM_HELLO + WM_REPLY && m.id == 9);
+
+    // One transfer, of who began it
+    std::string content(40000, 'c');
+    auto begun = a.ask(WM_BEGIN, beginBody("package", content.size(), digest(content)));
+    EQUAL(begun.number("window"), 65536);
+    EQUAL(begun.number("ack"), 16384);
+    uint32_t id = begun.number("transfer");
+    a.data(id, 0, content.substr(0, 504));
+    for (auto kind : {"package", "wallpaper"})
+        EQUAL(s.phone.code(WM_BEGIN, beginBody(kind, content.size(), digest(content))), "busy");
+    EQUAL(b.code(WM_STATUS, number("transfer", id)), "not_found");
+    EQUAL(b.code(WM_END, number("transfer", id)), "not_found");
+    EQUAL(s.phone.code(WM_ABORT, number("transfer", id)), "ok");
+    b.data(id, 504, content.substr(504, 504));
+    s.phone.data(id, 504, content.substr(504, 504));
+    EQUAL(a.ask(WM_STATUS, number("transfer", id)).number("offset"), 504);
+    // The session of another ends, the transfer does not
+    s.server->disconnected("/dev/A");
+    s.hello();
+    EQUAL(b.code(WM_HELLO, helloBody), "ok");
+    for (size_t at = 504; at < content.size(); at += 504)
+        a.data(id, at, content.substr(at, 504));
+    CHECK(b.in.empty() && s.phone.in.empty());
+    EQUAL(a.in.size(), 3u); // ACKs: 16384, 32768, all
+    EQUAL(a.in.back().type, WM_ACK);
+    EQUAL(a.in.back().number("offset"), 40000);
+    a.in.clear();
+    EQUAL(a.code(WM_END, number("transfer", id)), "ok");
+
+    // Nor is one that waits for INSTALL taken away at once
+    EQUAL(s.phone.code(WM_BEGIN, beginBody("package", 9, digest("9"))), "busy");
+    s.phone.time += 10001;
+    // A phone that is away from its file for a while
+    auto phoneFile = s.phone.ask(WM_BEGIN, beginBody("package", content.size(), digest(content + "2")));
+    uint32_t phoneId = phoneFile.number("transfer");
+    EQUAL(phoneFile.number("window"), 16384);
+    s.phone.data(phoneId, 0, content.substr(0, 504));
+    s.phone.data(phoneId, 1008, content.substr(0, 504));
+    EQUAL(s.phone.take().type, WM_ACK); // the gap
+    EQUAL(a.code(WM_BEGIN, beginBody("package", 100, digest("x"))), "busy");
+    s.server->disconnected("/dev/A");
+    EQUAL(a.code(WM_BEGIN, beginBody("package", 100, digest("x"))), "busy");
+    s.phone.time += 10001;
+    s.server->tick();
+    EQUAL(a.code(WM_BEGIN, beginBody("package", 100, digest("x"))), "ok");
+    s.hello();
+    EQUAL(s.phone.code(WM_STATUS, number("transfer", phoneId)), "not_found");
+    CHECK(s.phone.in.empty());
+}
+
+static void testClientGoes()
+{
+    Setup s;
+    s.hello();
+    std::string png = std::string("\x89PNG\r\n\x1a\n") + std::string(1000, 'p');
+    {
+        auto gone = std::make_unique<Desk>(s);
+        EQUAL(gone->code(WM_HELLO, helloBody), "ok");
+        uint32_t id = gone->ask(WM_BEGIN, beginBody("wallpaper", png.size(), digest(png))).number("transfer");
+        gone->data(id, 0, png.substr(0, 504));
+        gone.reset();
+        // Goes on at another, at once
+        Desk again(s);
+        EQUAL(again.code(WM_HELLO, helloBody), "ok");
+        auto m = again.ask(WM_BEGIN, beginBody("wallpaper", png.size(), digest(png)));
+        EQUAL(m.number("offset"), 504);
+        id = m.number("transfer");
+        again.data(id, 504, png.substr(504));
+        again.in.clear();
+        // Two wait for the wallpaper, and only one is there when it is saved
+        again.send(WM_END, number("transfer", id), 7);
+        again.send(WM_END, number("transfer", id), 8);
+        CHECK(again.in.empty());
+    }
+    s.phone.endUnit(wallpaperUnit, 0);
+    CHECK(s.phone.in.empty());
+    s.phone.time += 600001;
+    s.server->tick();
+    EQUAL(get(s.config.state + "/data"), "(none)");
+}
+
+static void testClientJobs()
+{
+    Setup s;
+    s.hello();
+    Desk a(s), b(s);
+    EQUAL(a.code(WM_HELLO, helloBody), "ok");
+    auto job = a.ask(WM_REMOVE, named("name", "app")).number("job");
+    EQUAL(s.phone.code(WM_REMOVE, named("name", "app")), "busy");
+    put(s.config.state + "/progress", "stage=remove\n");
+    s.server->jobChanged();
+    for (Phone *p : {static_cast<Phone *>(&a), &s.phone}) {
+        auto m = p->take();
+        CHECK(m.type == WM_PROGRESS && m.number("job") == job);
+    }
+    // In a session from here on
+    auto hello = b.ask(WM_HELLO, helloBody);
+    CHECK(hello.has("job") && !hello.has("result"));
+    Job ended;
+    CHECK(readJob(s.config.state, ended) && ended.computer);
+    CHECK(writeResult(s.config.state, Result{ended, {}}));
+    clearJob(s.config.state);
+    // It is there before the unit ends, and is told once
+    EQUAL(b.ask(WM_HELLO, helloBody).value("result").count, 4u);
+    s.phone.endUnit(jobUnit, 0);
+    for (Phone *p : {static_cast<Phone *>(&a), &s.phone}) {
+        auto m = p->take();
+        CHECK(m.type == WM_RESULT && m.number("job") == job);
+    }
+    CHECK(a.in.empty() && b.in.empty() && s.phone.in.empty());
+    EQUAL(b.code(WM_RESULT_ACK, number("job", job + 1)), "ok");
+    // It waits for a computer, whatever the phone says
+    CHECK(!s.phone.ask(WM_HELLO, helloBody).has("result"));
+    EQUAL(s.phone.code(WM_RESULT_ACK, number("job", job)), "ok");
+    CHECK(b.ask(WM_HELLO, helloBody).has("result"));
+    s.start();
+    s.server->attach(a.client);
+    EQUAL(a.code(WM_HELLO, helloBody), "ok");
+    EQUAL(a.code(WM_RESULT_ACK, number("job", job)), "ok");
+    CHECK(!a.ask(WM_HELLO, helloBody).has("result"));
+    // And that of the phone for the phone
+    s.server->attach(b.client);
+    s.hello();
+    job = s.phone.ask(WM_REMOVE, named("name", "app")).number("job");
+    CHECK(readJob(s.config.state, ended) && !ended.computer);
+    CHECK(writeResult(s.config.state, Result{ended, {}}));
+    clearJob(s.config.state);
+    s.phone.endUnit(jobUnit, 0);
+    s.phone.in.clear();
+    a.in.clear();
+    CHECK(!a.ask(WM_HELLO, helloBody).has("result"));
+    EQUAL(a.code(WM_RESULT_ACK, number("job", job)), "ok");
+    CHECK(s.phone.ask(WM_HELLO, helloBody).has("result"));
+}
+
 int main()
 {
     testSession();
@@ -579,5 +786,8 @@ int main()
     testPackages();
     testInterrupted();
     testGarbage();
+    testClients();
+    testClientGoes();
+    testClientJobs();
     puts("server: ok");
 }

@@ -31,10 +31,38 @@ struct Config {
 // Exit status of watch-wallpaper
 const int wallpaperNoSpace = 4;
 
+// Somebody on the other end: the phone, or a computer on a stream
+class Client {
+public:
+    enum Kind { Phone, Computer };
+    using Sink = std::function<void(const uint8_t *chunk, size_t size)>;
+    // The sink only takes the chunk: it does not call the server
+    Client(Kind kind, Sink sink);
+    Client(const Client &) = delete;
+    bool gone = false; // nobody hears the answers
+
+private:
+    friend class Server;
+    const Kind kind;
+    Sink sink;
+    unsigned mtu;
+    const uint32_t window, ackDistance;
+    uint8_t rxBuffer[WM_HEADER + WM_BODY_TO_WATCH];
+    wm_rx rx;
+    bool session = false;
+    uint32_t announced = 0; // the job whose result is known there
+};
+
 // The protocol, without the bus
 class Server {
 public:
     Server(Host &host, Config config);
+
+    // Clients on streams; one is there until it is detached
+    void attach(Client &c) { clients.push_back(&c); }
+    void detach(Client &c);
+    void request(Client &c, const uint8_t *value, size_t n);
+    void data(Client &c, const uint8_t *value, size_t n);
 
     // Values written by the phone. False: refused, it comes from another phone
     bool request(const std::string &device, unsigned mtu, const uint8_t *value, size_t n);
@@ -52,50 +80,52 @@ public:
 private:
     using Body = std::function<void(Writer &)>;
     struct Request {
+        Client &from;
         uint8_t type;
         uint16_t id;
         wm_value body;
     };
 
     bool claim(const std::string &device, unsigned mtu);
-    void handle(const wm_msg &msg);
+    void handle(Client &c, const wm_msg &msg);
     void dispatch(const Request &r);
-    void send(uint8_t type, uint16_t id, const Body &body);
-    void reply(const Request &r, const Body &body) { send(r.type + WM_REPLY, r.id, body); }
-    void error(uint16_t id, Error error);
+    void send(Client &c, uint8_t type, uint16_t id, const Body &body);
+    void reply(const Request &r, const Body &body) { send(r.from, r.type + WM_REPLY, r.id, body); }
+    void error(Client &c, uint16_t id, Error error);
+    void error(const Request &r, Error e) { error(r.from, r.id, std::move(e)); }
     void ack(bool gap);
-    void endSession();
+    void cancel(Client &c);
+    void endSession(Client &c);
     void hello(const Request &r);
     void begin(const Request &r);
     void end(const Request &r);
     void list(const Request &r);
     void install(const Request &r);
     void remove(const Request &r);
-    void saveWallpaper(uint16_t id);
-    void wallpaperSaved(uint16_t id);
+    void saveWallpaper(const Request &r);
+    void wallpaperSaved(Client &c, uint16_t id);
     std::string wallpaperName() const;
 
     Error battery() const;
     std::vector<int> screen() const;
-    void startJob(const Job &job, uint16_t request, uint8_t type);
+    void startJob(const Job &job, const Request &r);
     void runJob();
     void writeResultBody(Writer &w, const Result &result);
     void jobBody(Writer &w);
-    void busyWithJob(uint16_t id);
+    void busyWithJob(const Request &r);
     void progress(const std::string &stage);
 
     Host &host;
     Config config;
     Store store;
 
-    uint8_t rxBuffer[WM_HEADER + WM_BODY_TO_WATCH];
-    wm_rx rx;
-    std::string phone;
+    Client phone;
+    std::string device; // of the phone
     uint64_t lastWrite = 0;
-    unsigned mtu = WM_MTU_MIN;
-    bool session = false;
-    std::vector<uint16_t> waiting; // END of a wallpaper
+    std::vector<Client *> clients; // the phone as well
+    std::vector<std::pair<Client *, uint16_t>> waiting; // END of a wallpaper
 
+    Client *sender = nullptr; // whose transfer it is
     uint32_t acked = 0;
     uint64_t gapSent = 0, oldSent = 0;
     int gapRepeats = 0;
@@ -105,5 +135,4 @@ private:
     int jobStarts = 0;
     Job job;
     std::string stage;
-    uint32_t announced = 0;
 };

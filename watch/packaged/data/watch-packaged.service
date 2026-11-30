@@ -1,7 +1,8 @@
 [Unit]
 Description=Files and packages from the phone
-After=dbus.service
+After=dbus.service watch-packaged.socket
 Requires=dbus.socket
+Wants=watch-packaged.socket
 
 [Service]
 Type=notify

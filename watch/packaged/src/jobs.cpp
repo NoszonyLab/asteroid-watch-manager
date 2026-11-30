@@ -5,7 +5,8 @@
 
 static Record record(const Job &job)
 {
-    return {{"id", std::to_string(job.id)}, {"op", job.install ? "install" : "remove"}, {"name", job.name}, {"version", job.version}};
+    return {{"id", std::to_string(job.id)}, {"op", job.install ? "install" : "remove"}, {"name", job.name}, {"version", job.version},
+            {"by", job.computer ? "computer" : "phone"}};
 }
 
 static bool fromRecord(const Record &r, Job &job)
@@ -21,6 +22,7 @@ static bool fromRecord(const Record &r, Job &job)
     job.install = get("op") == "install";
     job.name = get("name");
     job.version = get("version");
+    job.computer = get("by") == "computer";
     return job.install || get("op") == "remove";
 }
 

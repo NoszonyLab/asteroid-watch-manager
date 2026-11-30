@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "server.h"
 #include "ipk.h"
+#include "wm_stream.h"
 #include <algorithm>
 #include <cstring>
 #include <dirent.h>
@@ -8,7 +9,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const uint32_t window = 16384, ackDistance = 4096;
 static const int64_t minBattery = 15;
 static const size_t maxWaiting = 4, listPage = 40;
 static const int jobAttempts = 2;
@@ -52,12 +52,15 @@ static Error badRequest(const char *key)
     return error;
 }
 
-Server::Server(Host &h, Config c) : host(h), config(std::move(c)), store(config.state, h.now())
+Client::Client(Kind k, Sink s) : kind(k), sink(std::move(s)), mtu(k == Phone ? WM_MTU_MIN : WM_STREAM_MTU), window(k == Phone ? 16384 : 65536), ackDistance(window / 4)
 {
     wm_rx_init(&rx, rxBuffer, sizeof(rxBuffer));
-    Result result;
-    if (readResult(config.state, result))
-        announced = result.job.id;
+}
+
+Server::Server(Host &h, Config c)
+    : host(h), config(std::move(c)), store(config.state, h.now()), phone(Client::Phone, [this](const uint8_t *chunk, size_t n) { host.notify(chunk, n); })
+{
+    attach(phone);
     if (readJob(config.state, job)) {
         jobRunning = true;
         runJob();
@@ -67,42 +70,57 @@ Server::Server(Host &h, Config c) : host(h), config(std::move(c)), store(config.
 }
 
 // One phone at a time
-bool Server::claim(const std::string &device, unsigned m)
+bool Server::claim(const std::string &from, unsigned m)
 {
     uint64_t now = host.now();
-    if (device != phone) {
-        if (!phone.empty() && (now - lastWrite < 30000 || store.running(now)))
+    if (from != device) {
+        if (!device.empty() && (now - lastWrite < 30000 || (sender == &phone && store.running(now))))
             return false;
-        endSession();
-        phone = device;
+        endSession(phone);
+        device = from;
     }
     lastWrite = now;
-    mtu = std::max<unsigned>(m, WM_MTU_MIN);
+    phone.mtu = std::max<unsigned>(m, WM_MTU_MIN);
     return true;
 }
 
-void Server::endSession()
+// The session and its open requests
+void Server::cancel(Client &c)
 {
-    session = false;
-    waiting.clear();
-    gapSent = oldSent = 0;
-    wm_rx_reset(&rx);
+    c.session = false;
+    waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](auto &w) { return w.first == &c; }), waiting.end());
 }
 
-void Server::disconnected(const std::string &device)
+void Server::endSession(Client &c)
 {
-    if (!device.empty() && device != phone)
+    cancel(c);
+    if (sender == &c)
+        gapSent = oldSent = 0;
+    wm_rx_reset(&c.rx);
+}
+
+void Server::detach(Client &c)
+{
+    endSession(c);
+    if (sender == &c)
+        sender = nullptr;
+    clients.erase(std::remove(clients.begin(), clients.end(), &c), clients.end());
+}
+
+void Server::disconnected(const std::string &from)
+{
+    if (!from.empty() && from != device)
         return;
-    endSession();
-    phone.clear();
+    endSession(phone);
+    device.clear();
 }
 
 void Server::subscription()
 {
-    endSession();
+    endSession(phone);
 }
 
-void Server::send(uint8_t type, uint16_t id, const Body &body)
+void Server::send(Client &c, uint8_t type, uint16_t id, const Body &body)
 {
     std::vector<uint8_t> message(WM_HEADER + WM_BODY_TO_PHONE);
     Writer w;
@@ -110,44 +128,49 @@ void Server::send(uint8_t type, uint16_t id, const Body &body)
     body(w);
     if (w.failed) {
         if (type != WM_ERROR)
-            error(id, Error("internal", "the reply is too long"));
+            error(c, id, Error("internal", "the reply is too long"));
         return;
     }
     wm_header(message.data(), type, id, w.len);
     wm_tx tx;
     wm_tx_init(&tx, message.data(), WM_HEADER + w.len);
     uint8_t chunk[WM_CHUNK_MAX];
-    while (size_t n = wm_tx_next(&tx, mtu, chunk))
-        host.notify(chunk, n);
+    while (size_t n = wm_tx_next(&tx, c.mtu, chunk))
+        c.sink(chunk, n);
 }
 
-void Server::error(uint16_t id, Error e)
+void Server::error(Client &c, uint16_t id, Error e)
 {
     // On the way; before it the numbers are known
     if (e.code == "no_space" && e.numbers.empty())
         e.numbers = {{"need", spaceReserve}, {"free", std::max<int64_t>(0, freeSpace(config.state))}};
-    send(WM_ERROR, id, [&](Writer &w) { putError(w, e); });
+    send(c, WM_ERROR, id, [&](Writer &w) { putError(w, e); });
 }
 
-bool Server::request(const std::string &device, unsigned m, const uint8_t *value, size_t n)
+bool Server::request(const std::string &from, unsigned m, const uint8_t *value, size_t n)
 {
-    if (!claim(device, m))
+    if (!claim(from, m))
         return false;
-    wm_msg msg;
-    if (wm_rx_feed(&rx, value, n, host.now(), &msg) == 1)
-        handle(msg);
+    request(phone, value, n);
     return true;
 }
 
-void Server::handle(const wm_msg &msg)
+void Server::request(Client &c, const uint8_t *value, size_t n)
 {
-    Request r{msg.type, msg.id, {}};
+    wm_msg msg;
+    if (wm_rx_feed(&c.rx, value, n, host.now(), &msg) == 1)
+        handle(c, msg);
+}
+
+void Server::handle(Client &c, const wm_msg &msg)
+{
+    Request r{c, msg.type, msg.id, {}};
     if (!msg.id || !msg.type || msg.type > 0x3f)
         return;
     if (!wm_cbor_read(msg.body, msg.size, &r.body))
-        return error(msg.id, badRequest(nullptr));
-    if (!session && r.type != WM_HELLO)
-        return error(msg.id, Error("hello"));
+        return error(r, badRequest(nullptr));
+    if (!c.session && r.type != WM_HELLO)
+        return error(r, Error("hello"));
     dispatch(r);
 }
 
@@ -160,7 +183,7 @@ void Server::dispatch(const Request &r)
     case WM_BEGIN:
         return begin(r);
     case WM_LIST:
-        return list(r);
+        return r.from.gone ? void() : list(r);
     case WM_INSTALL:
         return install(r);
     case WM_REMOVE:
@@ -169,22 +192,22 @@ void Server::dispatch(const Request &r)
     case WM_END:
     case WM_ABORT:
         if (!wm_get_int(&r.body, "transfer", &transfer))
-            return error(r.id, badRequest("transfer"));
-        if (!store.present() || transfer != store.transfer()) {
+            return error(r, badRequest("transfer"));
+        if (!store.present() || &r.from != sender || transfer != store.transfer()) {
             if (r.type == WM_ABORT)
                 return reply(r, [](Writer &w) { wm_put_map(&w, 0); });
-            return error(r.id, Error("not_found"));
+            return error(r, Error("not_found"));
         }
         if (r.type == WM_END)
             return end(r);
         if (saving)
-            return error(r.id, Error("busy"));
+            return error(r, Error("busy"));
         if (r.type == WM_ABORT) {
             store.remove();
             return reply(r, [](Writer &w) { wm_put_map(&w, 0); });
         }
         if (store.failure())
-            return error(r.id, store.failure());
+            return error(r, store.failure());
         acked = store.offset();
         return reply(r, [&](Writer &w) {
             wm_put_map(&w, 2);
@@ -196,14 +219,15 @@ void Server::dispatch(const Request &r)
     case WM_RESULT_ACK: {
         int64_t id;
         if (!wm_get_int(&r.body, "job", &id))
-            return error(r.id, badRequest("job"));
+            return error(r, badRequest("job"));
         Result result;
-        if (readResult(config.state, result) && result.job.id == id)
+        // That of somebody else stays for them
+        if (readResult(config.state, result) && result.job.id == id && result.job.computer == (r.from.kind == Client::Computer))
             unlink((config.state + "/result").c_str());
         return reply(r, [](Writer &w) { wm_put_map(&w, 0); });
     }
     default:
-        return error(r.id, Error("unknown_type"));
+        return error(r, Error("unknown_type"));
     }
 }
 
@@ -211,20 +235,19 @@ void Server::hello(const Request &r)
 {
     int64_t v;
     if (!wm_get_int(&r.body, "v", &v))
-        return error(r.id, badRequest("v"));
+        return error(r, badRequest("v"));
     if (v < 1) {
         Error e("version");
         e.numbers = {{"v", 1}};
-        return error(r.id, e);
+        return error(r, e);
     }
-    waiting.clear();
-    session = false;
+    cancel(r.from);
     jobChanged(); // what it has to say comes in the reply
-    session = true;
+    r.from.session = true;
     Result result;
-    bool kept = readResult(config.state, result);
+    bool kept = readResult(config.state, result) && result.job.computer == (r.from.kind == Client::Computer);
     if (kept)
-        announced = result.job.id;
+        r.from.announced = result.job.id;
     auto architectures = OpkgDb(config.root).architectures();
     auto size = screen();
     reply(r, [&](Writer &w) {
@@ -276,30 +299,33 @@ void Server::begin(const Request &r)
     Store::Kind kind;
     Digest digest;
     if (!wm_get_text(&r.body, "kind", &text, &n))
-        return error(r.id, badRequest("kind"));
+        return error(r, badRequest("kind"));
     std::string wanted(text, n);
     if (wanted != "package" && wanted != "wallpaper")
-        return error(r.id, badRequest("kind"));
+        return error(r, badRequest("kind"));
     kind = wanted == "package" ? Store::Package : Store::Wallpaper;
     if (!wm_get_text(&r.body, "name", &text, &n) || n > 128)
-        return error(r.id, badRequest("name"));
+        return error(r, badRequest("name"));
     std::string name(text, n);
     if (!wm_get_int(&r.body, "size", &size) || size < 1)
-        return error(r.id, badRequest("size"));
+        return error(r, badRequest("size"));
     if (!wm_get_bytes(&r.body, "sha256", &bytes, &n) || n != digest.size())
-        return error(r.id, badRequest("sha256"));
+        return error(r, badRequest("sha256"));
     std::copy(bytes, bytes + n, digest.begin());
     int64_t max = kind == Store::Package ? config.maxPackage : config.maxWallpaper;
     if (size > max) {
         Error e("too_large");
         e.numbers = {{"max", max}};
-        return error(r.id, e);
+        return error(r, e);
     }
     if (saving)
-        return error(r.id, Error("busy"));
+        return error(r, Error("busy"));
+    if (sender && sender != &r.from && store.recent(host.now()))
+        return error(r, Error("busy", "another file is being sent"));
     uint32_t transfer;
     if (auto e = store.begin(kind, name, size, digest, host.now(), transfer))
-        return error(r.id, e);
+        return error(r, e);
+    sender = &r.from;
     acked = store.offset();
     gapSent = oldSent = 0;
     reply(r, [&](Writer &w) {
@@ -309,16 +335,16 @@ void Server::begin(const Request &r)
         wm_put_text(&w, "offset");
         wm_put_int(&w, store.offset());
         wm_put_text(&w, "window");
-        wm_put_int(&w, window);
+        wm_put_int(&w, r.from.window);
         wm_put_text(&w, "ack");
-        wm_put_int(&w, ackDistance);
+        wm_put_int(&w, r.from.ackDistance);
     });
 }
 
 void Server::ack(bool gap)
 {
     acked = store.offset();
-    send(WM_ACK, 0, [&](Writer &w) {
+    send(*sender, WM_ACK, 0, [&](Writer &w) {
         wm_put_map(&w, 2 + gap);
         wm_put_text(&w, "transfer");
         wm_put_int(&w, store.transfer());
@@ -331,16 +357,22 @@ void Server::ack(bool gap)
     });
 }
 
-bool Server::data(const std::string &device, unsigned m, const uint8_t *value, size_t n)
+bool Server::data(const std::string &from, unsigned m, const uint8_t *value, size_t n)
 {
-    if (!claim(device, m))
+    if (!claim(from, m))
         return false;
+    data(phone, value, n);
+    return true;
+}
+
+void Server::data(Client &c, const uint8_t *value, size_t n)
+{
     wm_data d;
-    if (!session || saving || !wm_data_read(value, n, &d) || !store.present() || d.transfer != store.transfer() || store.complete())
-        return true;
+    if (!c.session || &c != sender || saving || !wm_data_read(value, n, &d) || !store.present() || d.transfer != store.transfer() || store.complete())
+        return;
     uint64_t now = host.now();
     if (d.offset > store.total() || d.size > store.total() - d.offset)
-        return true;
+        return;
     if (d.offset > store.offset()) {
         if (!gapSent && !store.failure()) {
             gapRepeats = 0;
@@ -354,27 +386,26 @@ bool Server::data(const std::string &device, unsigned m, const uint8_t *value, s
         }
     } else if (store.data(d.offset, d.bytes, d.size, now)) {
         gapSent = 0;
-        if (store.offset() - acked >= ackDistance || store.offset() == store.total())
+        if (store.offset() - acked >= c.ackDistance || store.offset() == store.total())
             ack(false);
     }
-    return true;
 }
 
 void Server::end(const Request &r)
 {
     if (saving) {
         if (waiting.size() >= maxWaiting)
-            return error(r.id, Error("busy"));
-        waiting.push_back(r.id);
+            return error(r, Error("busy"));
+        waiting.push_back({&r.from, r.id});
         return;
     }
     if (auto e = store.end(host.now()))
-        return error(r.id, e);
+        return error(r, e);
     if (store.kind() == Store::Package)
         return reply(r, [](Writer &w) { wm_put_map(&w, 0); });
     if (store.saved())
-        return wallpaperSaved(r.id);
-    saveWallpaper(r.id);
+        return wallpaperSaved(r.from, r.id);
+    saveWallpaper(r);
 }
 
 static const char *pictureSuffix(const std::string &path)
@@ -394,9 +425,9 @@ std::string Server::wallpaperName() const
     return suffix ? "phone-" + hex(store.digest().data(), 6) + suffix : "";
 }
 
-void Server::wallpaperSaved(uint16_t id)
+void Server::wallpaperSaved(Client &c, uint16_t id)
 {
-    send(WM_END + WM_REPLY, id, [&](Writer &w) {
+    send(c, WM_END + WM_REPLY, id, [&](Writer &w) {
         wm_put_map(&w, 1);
         wm_put_text(&w, "id");
         putText(w, "user/" + wallpaperName());
@@ -404,29 +435,29 @@ void Server::wallpaperSaved(uint16_t id)
 }
 
 // watch-wallpaper runs as the user: this process cannot write in a home
-void Server::saveWallpaper(uint16_t id)
+void Server::saveWallpaper(const Request &r)
 {
     std::string name = wallpaperName();
     if (name.empty()) {
         store.remove();
-        return error(id, Error("bad_file", "not a JPEG or PNG"));
+        return error(r, Error("bad_file", "not a JPEG or PNG"));
     }
     if (!writeFile(config.runtime + "/wallpaper", "NAME=" + name + "\n"))
-        return error(id, ioError("cannot start"));
+        return error(r, ioError("cannot start"));
     saving = true;
-    waiting.push_back(id);
+    waiting.push_back({&r.from, r.id});
     host.runUnit("watch-wallpaper.service", true, [this](int status) {
         saving = false;
         unlink((config.runtime + "/wallpaper").c_str());
         if (status == 0)
             store.setSaved();
-        auto ids = std::move(waiting);
+        auto waiters = std::move(waiting);
         waiting.clear();
-        for (auto waiter : ids) {
+        for (auto &[c, id] : waiters) {
             if (status == 0)
-                wallpaperSaved(waiter);
+                wallpaperSaved(*c, id);
             else
-                error(waiter, Error(status == wallpaperNoSpace ? "no_space" : "io", "cannot save the wallpaper"));
+                error(*c, id, Error(status == wallpaperNoSpace ? "no_space" : "io", "cannot save the wallpaper"));
         }
     });
 }
@@ -440,10 +471,10 @@ void Server::list(const Request &r)
     if (wm_get_text(&r.body, "after", &text, &n))
         after.assign(text, n);
     else if (wm_get(&r.body, "after", &v))
-        return error(r.id, badRequest("after"));
+        return error(r, badRequest("after"));
     OpkgDb db(config.root);
     if (!db.load())
-        return error(r.id, ioError("cannot read the packages"));
+        return error(r, ioError("cannot read the packages"));
     auto apps = db.applications(after, listPage + 1);
     size_t count = std::min<size_t>(apps.size(), listPage);
     reply(r, [&](Writer &w) {
@@ -504,43 +535,43 @@ void Server::install(const Request &r)
     const uint8_t *bytes;
     size_t n;
     if (!wm_get_bytes(&r.body, "sha256", &bytes, &n) || n != 32)
-        return error(r.id, badRequest("sha256"));
+        return error(r, badRequest("sha256"));
     if (jobRunning)
-        return busyWithJob(r.id);
+        return busyWithJob(r);
     if (!store.complete() || store.kind() != Store::Package || memcmp(bytes, store.digest().data(), n))
-        return error(r.id, Error("not_found"));
+        return error(r, Error("not_found"));
     Package package;
     if (auto e = readControl(store.path(), package))
-        return error(r.id, e);
+        return error(r, e);
     OpkgDb db(config.root);
     auto architectures = db.architectures();
     if (std::find(architectures.begin(), architectures.end(), package.architecture) == architectures.end()) {
         Error e("wrong_arch");
         e.texts = {{"arch", cleanText(package.architecture, 64)}};
-        return error(r.id, e);
+        return error(r, e);
     }
     // The job measures what is inside
     int64_t free = freeSpace(config.state);
     if (free >= 0 && free < store.total() + spaceReserve) {
         Error e("no_space");
         e.numbers = {{"need", store.total() + spaceReserve}, {"free", free}};
-        return error(r.id, e);
+        return error(r, e);
     }
     if (auto e = battery())
-        return error(r.id, e);
+        return error(r, e);
     if (db.load() && !db.hasFeeds()) {
         auto missing = db.missing(package);
         if (!missing.empty()) {
             Error e("missing_dependency");
             e.names = missing;
-            return error(r.id, e);
+            return error(r, e);
         }
     }
     Job next;
     next.install = true;
     next.name = package.name;
     next.version = cleanText(package.version, 128);
-    startJob(next, r.id, r.type);
+    startJob(next, r);
 }
 
 void Server::remove(const Request &r)
@@ -548,37 +579,38 @@ void Server::remove(const Request &r)
     const char *text;
     size_t n;
     if (!wm_get_text(&r.body, "name", &text, &n))
-        return error(r.id, badRequest("name"));
+        return error(r, badRequest("name"));
     std::string name(text, n);
     if (jobRunning)
-        return busyWithJob(r.id);
+        return busyWithJob(r);
     OpkgDb db(config.root);
     if (!db.load())
-        return error(r.id, ioError("cannot read the packages"));
+        return error(r, ioError("cannot read the packages"));
     auto package = db.find(name);
     if (!package || !db.hasApplication(name))
-        return error(r.id, Error("not_found"));
+        return error(r, Error("not_found"));
     if (package->essential)
-        return error(r.id, Error("not_removable"));
+        return error(r, Error("not_removable"));
     auto dependants = db.dependants(name);
     if (!dependants.empty()) {
         Error e("has_dependants");
         e.names = dependants;
-        return error(r.id, e);
+        return error(r, e);
     }
     if (auto e = battery())
-        return error(r.id, e);
+        return error(r, e);
     Job next;
     next.name = name;
-    startJob(next, r.id, r.type);
+    startJob(next, r);
 }
 
-void Server::startJob(const Job &wanted, uint16_t request, uint8_t type)
+void Server::startJob(const Job &wanted, const Request &r)
 {
     job = wanted;
+    job.computer = r.from.kind == Client::Computer;
     while (!job.id) {
         if (getrandom(&job.id, sizeof(job.id), 0) != sizeof(job.id))
-            return error(request, Error("internal", "no random numbers"));
+            return error(r, Error("internal", "no random numbers"));
         job.id &= INT32_MAX;
     }
     Digest digest = store.digest();
@@ -586,19 +618,19 @@ void Server::startJob(const Job &wanted, uint16_t request, uint8_t type)
     clearJob(config.state);
     if (job.install)
         if (auto e = store.moveTo(config.state + "/job.ipk"))
-            return error(request, e);
+            return error(r, e);
     if (!writeJob(config.state, job)) {
         Error e = ioError("cannot start the job");
         unlink((config.state + "/job").c_str());
         if (job.install)
             store.moveBack(config.state + "/job.ipk", digest, size, host.now());
-        return error(request, e);
+        return error(r, e);
     }
     unlink((config.state + "/result").c_str());
     jobRunning = true;
     jobStarts = 0;
     stage.clear();
-    send(type + WM_REPLY, request, [&](Writer &w) {
+    reply(r, [&](Writer &w) {
         wm_put_map(&w, 1);
         wm_put_text(&w, "job");
         wm_put_int(&w, job.id);
@@ -661,9 +693,9 @@ void Server::jobBody(Writer &w)
     putText(w, stage.empty() ? "check" : stage);
 }
 
-void Server::busyWithJob(uint16_t id)
+void Server::busyWithJob(const Request &r)
 {
-    send(WM_ERROR, id, [&](Writer &w) {
+    send(r.from, WM_ERROR, r.id, [&](Writer &w) {
         wm_put_map(&w, 2);
         wm_put_text(&w, "code");
         wm_put_text(&w, "busy");
@@ -675,8 +707,9 @@ void Server::busyWithJob(uint16_t id)
 void Server::progress(const std::string &now)
 {
     stage = now;
-    if (session)
-        send(WM_PROGRESS, 0, [&](Writer &w) { jobBody(w); });
+    for (auto c : clients)
+        if (c->session)
+            send(*c, WM_PROGRESS, 0, [&](Writer &w) { jobBody(w); });
 }
 
 void Server::jobChanged()
@@ -692,16 +725,20 @@ void Server::jobChanged()
     }
     Result result;
     jobRunning = false;
-    if (!readResult(config.state, result) || result.job.id != job.id || result.job.id == announced || !session)
+    if (!readResult(config.state, result) || result.job.id != job.id)
         return;
-    announced = result.job.id;
-    send(WM_RESULT, 0, [&](Writer &w) { writeResultBody(w, result); });
+    for (auto c : clients) {
+        if (!c->session || c->announced == result.job.id)
+            continue;
+        c->announced = result.job.id;
+        send(*c, WM_RESULT, 0, [&](Writer &w) { writeResultBody(w, result); });
+    }
 }
 
 uint64_t Server::deadline()
 {
     uint64_t next = saving ? 0 : store.expiry();
-    if (gapSent && session && gapRepeats < 5 && (!next || gapSent + 1000 < next))
+    if (gapSent && sender && sender->session && gapRepeats < 5 && (!next || gapSent + 1000 < next))
         next = gapSent + 1000;
     return next;
 }
@@ -709,7 +746,7 @@ uint64_t Server::deadline()
 void Server::tick()
 {
     uint64_t now = host.now();
-    if (gapSent && session && gapRepeats < 5 && now >= gapSent + 1000 && store.present() && !store.complete()) {
+    if (gapSent && sender && sender->session && gapRepeats < 5 && now >= gapSent + 1000 && store.present() && !store.complete()) {
         gapSent = now;
         gapRepeats++;
         ack(true);

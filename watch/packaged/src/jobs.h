@@ -12,6 +12,7 @@ struct Job {
     uint32_t id = 0;
     bool install = false;
     std::string name, version;
+    bool computer = false; // who asked for it: a computer, or the phone
 };
 
 bool readJob(const std::string &state, Job &job);

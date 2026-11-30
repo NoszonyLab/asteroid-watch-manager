@@ -14,9 +14,10 @@ SAN = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 ARCHIVE = $(shell $(PKG_CONFIG) --cflags --libs libarchive)
 SYSTEMD = $(shell $(PKG_CONFIG) --cflags --libs libsystemd)
 
-PROTO = $(BUILD)/wm_cbor.o $(BUILD)/wm_frame.o
+PROTO = $(BUILD)/wm_cbor.o $(BUILD)/wm_frame.o $(BUILD)/wm_stream.o
 COMMON = src/util.cpp src/jobs.cpp src/opkgdb.cpp src/ipk.cpp src/sha256.cpp
 SERVER = $(COMMON) src/server.cpp src/store.cpp
+MAIN = src/main.cpp src/streams.cpp
 DEPS = $(wildcard src/*.h) $(wildcard tests/*.h) $(wildcard $(PROTOCOL)/*.h) Makefile
 
 all: $(BUILD)/watch-packaged $(BUILD)/watch-package-job $(BUILD)/watch-wallpaper
@@ -25,8 +26,8 @@ $(BUILD)/%.o: $(PROTOCOL)/%.c $(DEPS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(BUILD)/watch-packaged: src/main.cpp $(SERVER) $(PROTO) $(DEPS)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ src/main.cpp $(SERVER) $(PROTO) $(SYSTEMD) $(ARCHIVE)
+$(BUILD)/watch-packaged: $(MAIN) $(SERVER) $(PROTO) $(DEPS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(MAIN) $(SERVER) $(PROTO) $(SYSTEMD) $(ARCHIVE)
 
 $(BUILD)/watch-package-job: src/job.cpp src/runner.cpp $(COMMON) $(DEPS)
 	@mkdir -p $(BUILD)
@@ -40,14 +41,14 @@ $(BUILD)/san/%.o: $(PROTOCOL)/%.c $(DEPS)
 	@mkdir -p $(BUILD)/san
 	$(CC) $(CFLAGS) $(SAN) -c -o $@ $<
 
-SANPROTO = $(BUILD)/san/wm_cbor.o $(BUILD)/san/wm_frame.o
+SANPROTO = $(BUILD)/san/wm_cbor.o $(BUILD)/san/wm_frame.o $(BUILD)/san/wm_stream.o
 
 $(BUILD)/test-%: tests/test-%.cpp src/runner.cpp $(SERVER) $(SANPROTO) $(DEPS)
 	$(CXX) $(CXXFLAGS) $(SAN) -o $@ $< src/runner.cpp $(SERVER) $(SANPROTO) $(ARCHIVE)
 
 # The programs themselves, for tests/system.sh
 $(BUILD)/san/watch-%: $(BUILD)/watch-% $(SANPROTO)
-	$(CXX) $(CXXFLAGS) $(SAN) -o $@ $(if $(findstring packaged,$@),src/main.cpp $(SERVER) $(SANPROTO) $(SYSTEMD) $(ARCHIVE),$(if \
+	$(CXX) $(CXXFLAGS) $(SAN) -o $@ $(if $(findstring packaged,$@),$(MAIN) $(SERVER) $(SANPROTO) $(SYSTEMD) $(ARCHIVE),$(if \
 		$(findstring wallpaper,$@),src/wallpaper.cpp src/util.cpp,src/job.cpp src/runner.cpp $(COMMON) $(ARCHIVE)))
 
 check: $(BUILD)/test-units $(BUILD)/test-server $(BUILD)/test-job
