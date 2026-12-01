@@ -12,7 +12,7 @@ SPDX-License-Identifier: `GPL-3.0-or-later`
 
 ## Third-party components
 
-- `watch/settings/0001-Add-a-settings-service.patch` changes [asteroid-btsyncd](https://github.com/AsteroidOS/asteroid-btsyncd), Copyright (C) Florent Revest and others, licensed under the GNU General Public License, version 3 or later. The files it adds are under the same license.
+- `watch/settings/0001-Add-a-settings-service.patch` changes [asteroid-btsyncd](https://github.com/AsteroidOS/asteroid-btsyncd), Copyright (C) Florent Revest and others, licensed under the GNU General Public License, version 3. The files it adds may be used under version 3 or later.
 
 ## Not in this repository
 

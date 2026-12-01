@@ -1,0 +1,12 @@
+Package: watch-packaged
+Version: @VERSION@
+Description: Files and packages from the phone
+ A paired phone is root on this watch: it installs and removes packages, and
+ nothing is asked on the watch.
+Section: base
+Priority: optional
+Maintainer: NoszonyLab <https://github.com/NoszonyLab>
+License: GPL-3.0-or-later
+Architecture: armv7vehf-neon
+Homepage: https://github.com/NoszonyLab/asteroid-watch-manager
+Depends: libarchive, libc6 (>= 2.42), libgcc1, libstdc++6, libsystemd0, opkg

@@ -1,0 +1,10 @@
+Package: asteroid-btsyncd
+Version: 1:2.1+16+git0+e14fbcd9a1-@VERSION@
+Description: BLE synchronization daemon of AsteroidOS with settings, internet and weather
+Section: base
+Priority: optional
+Maintainer: NoszonyLab <https://github.com/NoszonyLab>
+License: GPL-3.0-only
+Architecture: armv7vehf-neon
+Homepage: https://github.com/NoszonyLab/asteroid-btsyncd
+Depends: libambermpris6-1, libc6 (>= 2.42), libgcc1, libstdc++6, mlite, qtbase (>= 6.11.3), systemd

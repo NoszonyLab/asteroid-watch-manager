@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+if type systemctl >/dev/null 2>/dev/null; then
+	OPTS=""
+	if [ -n "$D" ]; then
+		OPTS="--root=$D"
+	fi
+	systemctl $OPTS --no-reload enable watch-packaged.service
+	if [ -z "$D" ] && systemctl >/dev/null 2>/dev/null; then
+		systemctl daemon-reload
+		systemctl --no-block restart watch-packaged.service
+	fi
+fi
+echo "watch-packaged: from now on, every paired phone is root on this watch."
+echo "It installs and removes packages, and nothing is asked on the watch."

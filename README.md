@@ -7,20 +7,23 @@ side; the phone's is in a [fork of AsteroidOSSync](https://github.com/NoszonyLab
 - watchfaces with previews, wallpapers, also from a picture on the phone
 - apps: list, install from an `.ipk`, remove
 
-A paired phone is root on the watch: it installs packages, and nothing is asked on the watch.
+> **A paired phone is root on the watch.** With `watch-packaged` installed, every phone that is paired installs and
+> removes packages with scripts that run as root, and so does every app on that phone that may use Bluetooth. Nothing is
+> asked on the watch. Pair only your own phone.
 
 ## Requirements
 
-- A build of AsteroidOS that `layer/` is added to, and a watch that runs it.
-- The fork of AsteroidOSSync with the watch manager, paired with the watch.
+- A nightly of AsteroidOS with Qt 6.11 on a 32-bit ARM watch. Only tested on a Samsung Galaxy Watch 4 (SM-R870).
+- The [fork of AsteroidOSSync](https://github.com/NoszonyLab/AsteroidOSSync/tree/watch-manager) with the watch
+  manager, paired with the watch.
 
 ## Install
 
-Build the packages as described below and install them on the watch, as root:
+`asteroid-btsyncd` replaces that of the system, with the internet service and the weather of the
+[fork](https://github.com/NoszonyLab/asteroid-btsyncd/tree/feature/internet) in it. As root:
 
 ```sh
-opkg install watch-packaged_*.ipk
-opkg install --force-reinstall asteroid-btsyncd_*.ipk
+opkg install watch-packaged_*.ipk asteroid-btsyncd_*.ipk
 ```
 
 and as the user `ceres`:
@@ -29,7 +32,18 @@ and as the user `ceres`:
 systemctl --user restart asteroid-btsyncd
 ```
 
-`opkg remove watch-packaged` and an `asteroid-btsyncd` without the patch take it away again.
+To take it away, remove `watch-packaged` and put back the `asteroid-btsyncd` of AsteroidOS, from its
+[feed](https://release.asteroidos.org/nightlies/ipk/armv7vehf-neon/):
+
+```sh
+opkg remove watch-packaged
+mkdir /tmp/stock && cd /tmp/stock   # with nothing but the stock package in it
+wget https://release.asteroidos.org/nightlies/ipk/armv7vehf-neon/asteroid-btsyncd_2.1%2B16%2Bgit0%2Be14fbcd9a1-r1_armv7vehf-neon.ipk
+opkg install --force-downgrade ./asteroid-btsyncd_*.ipk
+```
+
+An `asteroid-btsyncd` built by the layer of [asteroid-phone-link](https://github.com/NoszonyLab/asteroid-phone-link)
+alone takes the settings away again, without a question of opkg; this one has the internet service as well.
 
 ## How it works
 
@@ -62,7 +76,8 @@ Add `layer/` to `bblayers.conf` of an AsteroidOS build and run:
 bitbake watch-packaged asteroid-btsyncd
 ```
 
-The recipe of `watch-packaged` builds the last commit on `main`. The packages are in `tmp/deploy/ipk/`.
+The recipe of `watch-packaged` builds the last commit on `main`. The packages are in `tmp/deploy/ipk/`. Those of the
+releases are built by `.github/package.sh` with the SDK.
 
 Tests: `make check` in `watch/protocol` and `watch/packaged`, `check.sh` in `watch/settings`.
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if type systemctl >/dev/null 2>/dev/null; then
+	if [ -z "$D" ] && systemctl >/dev/null 2>/dev/null; then
+		systemctl stop watch-packaged.service
+		systemctl disable watch-packaged.service
+	fi
+fi
