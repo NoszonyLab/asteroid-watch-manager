@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+# After an upgrade the new postinst does it
+if [ -z "$D" ] && [ -d /run/systemd/system ] && [ "$1" = remove ]; then
+	systemctl daemon-reload
+	systemctl --no-block start watch-packaged.service
+fi

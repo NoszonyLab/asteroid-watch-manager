@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+PATH=$PATH:/usr/sbin:/sbin
+# As the recipe makes it. Without this shell sshd lets nobody in as this user.
+ROOT=""
+if [ -n "$D" ]; then
+	ROOT="--root $D"
+fi
+grep -q '^watchman:' "$D/etc/group" || groupadd $ROOT -r watchman
+grep -q '^watchman:' "$D/etc/passwd" ||
+	useradd $ROOT -r -M -d /var/lib/watchman -s /usr/libexec/watch-bridge -p '*' -g watchman watchman

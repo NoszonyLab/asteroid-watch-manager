@@ -32,11 +32,18 @@ and as the user `ceres`:
 systemctl --user restart asteroid-btsyncd
 ```
 
-To take it away, remove `watch-packaged` and put back the `asteroid-btsyncd` of AsteroidOS, from its
+For a computer, with [Asteroid Desk](https://github.com/NoszonyLab/AsteroidOSSync/tree/watch-manager/desktop), also
+these as root; who gets a key is in [`watch/bridge`](watch/bridge/README.md):
+
+```sh
+opkg install watch-settings_*.ipk watch-bridge_*.ipk
+```
+
+To take it away, remove `watch-bridge`, `watch-settings` and `watch-packaged`, and put back the `asteroid-btsyncd` of AsteroidOS, from its
 [feed](https://release.asteroidos.org/nightlies/ipk/armv7vehf-neon/):
 
 ```sh
-opkg remove watch-packaged
+opkg remove watch-bridge watch-settings watch-packaged   # those that are installed
 mkdir /tmp/stock && cd /tmp/stock   # with nothing but the stock package in it
 wget https://release.asteroidos.org/nightlies/ipk/armv7vehf-neon/asteroid-btsyncd_2.1%2B16%2Bgit0%2Be14fbcd9a1-r1_armv7vehf-neon.ipk
 opkg install --force-downgrade ./asteroid-btsyncd_*.ipk

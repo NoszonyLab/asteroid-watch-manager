@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+if [ -z "$D" ]; then
+	sh /usr/libexec/watch-bridge-setup start
+fi
+echo "watch-bridge: a computer with a key for the user watchman is root on this watch."

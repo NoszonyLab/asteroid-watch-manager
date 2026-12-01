@@ -20,6 +20,14 @@ echo "enable watch-packaged.service" > "$root/usr/lib/systemd/system-preset/98-w
 sdk_text "$root" watch-packaged COPYING
 sdk_ipk $packages/watch-packaged "$root" "$version" "$out"
 
+# watch-bridge
+version=$(sdk_version layer/recipes-watch-bridge/watch-bridge/watch-bridge_git.bb)
+root=$sdk_work/root-bridge
+LDFLAGS="$LDFLAGS -pie" make -C watch/bridge BUILD="$sdk_work/bridge" DESTDIR="$root" install
+install -d "$root/var/lib/watchman"
+sdk_text "$root" watch-bridge COPYING
+sdk_ipk $packages/watch-bridge "$root" "$version" "$out"
+
 # asteroid-btsyncd: the fork with the internet service and the weather, and the settings service of here.
 # The fork is the upstream commit of meta-asteroid with two on top, from which the version is.
 btsyncd=5a5ddff2564899cfb6934ac05a85f82d4cf1225a
@@ -49,8 +57,11 @@ sed -i -e "s,^prefix=.*,prefix=$prefix," -e 's,^includedir=/usr,includedir=${pre
 root=$sdk_work/root-btsyncd
 PKG_CONFIG_PATH=$dev/usr/lib/pkgconfig:$PKG_CONFIG_PATH LDFLAGS="$LDFLAGS -L$dev/usr/lib -Wl,-rpath-link,$dev/usr/lib" \
     sdk_cmake "$sdk_work/btsyncd" "$sdk_work/build-btsyncd" "$root"
-# For watch-bridge, in a package of its own
+# For a computer, in a package of its own
+settings=$sdk_work/root-settings
+install -Dm 755 -t "$settings/usr/libexec" "$root/usr/libexec/watch-settings"
 rm "$root/usr/libexec/watch-settings"
+rmdir "$root/usr/libexec"
 install -Dm 644 -t "$root/usr/lib/systemd/user" .github/packages/asteroid-btsyncd.service
 install -d "$root/usr/lib/systemd/user/default.target.wants"
 ln -s ../asteroid-btsyncd.service "$root/usr/lib/systemd/user/default.target.wants/asteroid-btsyncd.service"
@@ -58,4 +69,7 @@ echo "https://github.com/NoszonyLab/asteroid-btsyncd, commit $btsyncd, with the 
 https://github.com/NoszonyLab/asteroid-watch-manager, commit $(git rev-parse HEAD)" > "$sdk_work/source.txt"
 sdk_text "$root" asteroid-btsyncd "$sdk_work/btsyncd/LICENSE" "$sdk_work/source.txt"
 # Above the package of meta-asteroid (r1) and below its next one
-sdk_ipk $packages/asteroid-btsyncd "$root" "r1.wm$(git rev-list --count HEAD)" "$out"
+revision=r1.wm$(git rev-list --count HEAD)
+sdk_ipk $packages/asteroid-btsyncd "$root" "$revision" "$out"
+sdk_text "$settings" watch-settings "$sdk_work/btsyncd/LICENSE" "$sdk_work/source.txt"
+sdk_ipk $packages/watch-settings "$settings" "$revision" "$out"
